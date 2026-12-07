@@ -872,7 +872,7 @@ internal class HeraldCore(
             val userId = state.userId
             val body = JSONObject().put("deviceId", deviceId).putOpt("userId", userId).put("platform", "android")
                 .put("installReferrer", referrer).put("trackingConsent", state.adTrackingConsent)
-                .put("appVersion", contextProvider().appVersion).toString()
+                .put("appVersion", contextProvider().appVersion.take(32)).toString() // Adivo caps appVersion at 32
             if (state.attributionFirstAttemptAt == 0L) state.attributionFirstAttemptAt = clock()
             val headers = mapOf("Content-Type" to "application/json", "Authorization" to "Bearer $key")
             val status = try {
