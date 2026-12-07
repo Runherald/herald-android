@@ -29,7 +29,8 @@ import kotlin.random.Random
 
 /**
  * All SDK state and rules. Not thread-safe by design: the [com.herald.sdk.Herald] facade calls it
- * from one serial dispatcher, and tests call it directly.
+ * from one serial dispatcher, and tests call it directly. Network requests run in [background] and hand their
+ * answers back through [runOnSdkThread], so recording never waits on the network.
  */
 internal class HeraldCore(
     dir: File,
@@ -52,8 +53,8 @@ internal class HeraldCore(
     private val newId: () -> String = { UUID.randomUUID().toString() },
     /** Where the in-app delegate is called (the main thread in the app); null calls it inline. */
     private val mainDispatcher: CoroutineDispatcher? = null,
-    /** Runs the one-off push unsubscribe off the SDK thread; tests run it inline. */
-    private val background: (() -> Unit) -> Unit = { work -> thread(isDaemon = true, name = "herald-unsubscribe") { work() } },
+    /** Runs network requests off the SDK thread (answers come back through [runOnSdkThread]); tests run it inline. */
+    private val background: (() -> Unit) -> Unit = { work -> thread(isDaemon = true, name = "herald-network") { work() } },
     /** Told the remote config version whenever it changes (cached at launch, then fetched): `Herald.remoteConfigVersion`. */
     private val onRemoteConfigVersion: (String?) -> Unit = {},
 ) {
@@ -113,6 +114,13 @@ internal class HeraldCore(
     private var appOpenPending = true
     private var openedFromPush = false
     private var failures = 0
+
+    /** A batch is in flight: its answer sends the next one, so a [flush] meanwhile has nothing to do. */
+    private var flushing = false
+
+    /** A message sync is in flight; one asked for meanwhile runs once it answers (as on iOS). */
+    private var syncing = false
+    private var resyncRequested = false
 
     /** Users whose batch got 401: their events stay queued and unsent until [setUserToken]. */
     private val usersAwaitingToken = mutableSetOf<String>()
@@ -619,12 +627,20 @@ internal class HeraldCore(
     // region delivery
 
     fun flush() {
-        if (!state.enabled || !remoteCollects || appKeyRejected) return
+        if (flushing || !state.enabled || !remoteCollects || appKeyRejected) return
         if (clock() < nextAttemptAt) return
         val expired = queue.dropOlderThan(clock() - options.maxQueuedEventAgeDays * 86_400_000)
         if (expired > 0) HeraldLog.debug("Dropped $expired queued event(s) older than ${options.maxQueuedEventAgeDays} days")
+        sendNextBatch()
+    }
+
+    /**
+     * Sends the oldest batch off the SDK thread; its answer is handled back on the SDK thread, which sends the next
+     * one. Events recorded meanwhile are already on disk; they go in a later batch.
+     */
+    private fun sendNextBatch() {
         while (true) {
-            if (clock() < nextAttemptAt) return
+            if (!state.enabled || !remoteCollects || appKeyRejected || clock() < nextAttemptAt) return
             var batch = queue.peekBatch(MAX_BATCH_EVENTS, usersAwaitingToken)
             if (batch.isEmpty()) return
             val dropped = queue.dropped
@@ -650,57 +666,78 @@ internal class HeraldCore(
                 put("x-herald-app-key", appKey)
                 if (batchUser != null && token != null) put("x-herald-user-token", token)
             }
-            val response = try {
-                transport.execute(HttpRequest("POST", "$endpoint/api/v1/sdk/batch", headers, body))
-            } catch (e: Exception) {
-                HeraldLog.info("Batch send failed (${e.javaClass.simpleName}); will retry")
-                scheduleRetry(null)
-                return
+            val request = HttpRequest("POST", "$endpoint/api/v1/sdk/batch", headers, body)
+            val sentDevice = state.deviceId
+            flushing = true
+            background {
+                val response = try {
+                    transport.execute(request)
+                } catch (e: Exception) {
+                    HeraldLog.info("Batch send failed (${e.javaClass.simpleName}); will retry")
+                    null
+                }
+                runOnSdkThread {
+                    flushing = false
+                    // wipeData() ran meanwhile: the answer belongs to the deleted device.
+                    if (state.deviceId == sentDevice && handleBatchResponse(batch, dropped, batchUser, token, response)) sendNextBatch()
+                }
             }
-            when (response.status) {
-                in 200..299 -> {
-                    // A signed-in batch accepted without a token: verification is off, so identified syncs resume.
-                    if (batchUser != null && token == null && state.userTokenRequired) {
-                        state.userTokenRequired = false
-                        state.save()
-                    }
-                    // Only the current user's: a batch from before a sign-out or switch names the previous person.
-                    val id = if (batchUser != null && batchUser == state.userId) heraldIdIn(response.body) else null
-                    if (id != null && id != state.heraldId) {
-                        setHeraldId(id)
-                        state.save()
-                    }
-                    failures = 0
-                    nextAttemptAt = 0
-                    queue.remove(batch, dropped)
-                    HeraldLog.debug("Sent ${batch.size} events")
-                    Backoff.rejectedEvents(response.body).forEach { HeraldLog.debug("Herald rejected event $it") }
-                }
-                408, 429, in 500..599 -> {
-                    HeraldLog.info("Batch send got ${response.status}; will retry")
-                    scheduleRetry(Backoff.retryAfterSeconds(response, clock()))
-                    return
-                }
-                else -> if (response.status == 401 && isAppKeyRejection(response.body)) {
-                    // Retrying cannot help, but dropping would lose the events to a configuration mistake.
-                    HeraldLog.error("Herald rejected the app key: check the publishable key in configure")
-                    appKeyRejected = true
-                    return
-                } else if (response.status == 401 && batchUser != null) {
-                    // Most likely identify() ran and setUserToken() has not yet: keep the events for the token.
-                    if (usersAwaitingToken.isEmpty()) HeraldLog.warn("Herald needs a user token: call setUserToken")
-                    usersAwaitingToken.add(batchUser)
-                    state.userTokenRequired = true
+            return
+        }
+    }
+
+    /** Applies one batch's answer (null: network error); true when the next batch may go now. */
+    private fun handleBatchResponse(batch: List<QueuedEvent>, dropped: Int, batchUser: String?, token: String?, response: HttpResponse?): Boolean {
+        if (response == null) {
+            scheduleRetry(null)
+            return false
+        }
+        when (response.status) {
+            in 200..299 -> {
+                // A signed-in batch accepted without a token: verification is off, so identified syncs resume.
+                if (batchUser != null && token == null && state.userTokenRequired) {
+                    state.userTokenRequired = false
                     state.save()
-                    failures = 0
-                    nextAttemptAt = 0
-                } else {
-                    // 400/401/413 and other client errors never succeed on retry.
-                    HeraldLog.error("Herald rejected a batch (${response.status}): ${response.body.take(300)}. Dropping ${batch.size} events.")
-                    queue.remove(batch, dropped)
                 }
+                // Only the current user's: a batch from before a sign-out or switch names the previous person.
+                val id = if (batchUser != null && batchUser == state.userId) heraldIdIn(response.body) else null
+                if (id != null && id != state.heraldId) {
+                    setHeraldId(id)
+                    state.save()
+                }
+                failures = 0
+                nextAttemptAt = 0
+                queue.remove(batch, dropped)
+                HeraldLog.debug("Sent ${batch.size} events")
+                Backoff.rejectedEvents(response.body).forEach { HeraldLog.debug("Herald rejected event $it") }
+            }
+            408, 429, in 500..599 -> {
+                HeraldLog.info("Batch send got ${response.status}; will retry")
+                scheduleRetry(Backoff.retryAfterSeconds(response, clock()))
+                return false
+            }
+            else -> if (response.status == 401 && isAppKeyRejection(response.body)) {
+                // Retrying cannot help, but dropping would lose the events to a configuration mistake.
+                HeraldLog.error("Herald rejected the app key: check the publishable key in configure")
+                appKeyRejected = true
+                return false
+            } else if (response.status == 401 && batchUser != null) {
+                // A token set while the batch was in flight is tried on the next pass (as on iOS).
+                if (batchUser == state.userId && state.userToken != null && state.userToken != token) return true
+                // Most likely identify() ran and setUserToken() has not yet: keep the events for the token.
+                if (usersAwaitingToken.isEmpty()) HeraldLog.warn("Herald needs a user token: call setUserToken")
+                usersAwaitingToken.add(batchUser)
+                state.userTokenRequired = true
+                state.save()
+                failures = 0
+                nextAttemptAt = 0
+            } else {
+                // 400/401/413 and other client errors never succeed on retry.
+                HeraldLog.error("Herald rejected a batch (${response.status}): ${response.body.take(300)}. Dropping ${batch.size} events.")
+                queue.remove(batch, dropped)
             }
         }
+        return true
     }
 
     /** A new person (sign-out, another user) has no User ID until their first accepted batch. */
@@ -824,15 +861,16 @@ internal class HeraldCore(
      * A Herald sync push: refreshes (with the usual ETag) unless another sync push did within
      * [SYNC_PUSH_DEBOUNCE_MS]. Never shows anything or logs a push interaction.
      */
-    fun syncFromPush() {
-        if (!state.enabled) return
+    fun syncFromPush(done: () -> Unit = {}) {
+        if (!state.enabled) return done()
         val now = clock()
         val last = lastSyncPushAt
         if (last != null && now >= last && now - last < SYNC_PUSH_DEBOUNCE_MS) {
-            return HeraldLog.debug("Sync push skipped: another one refreshed less than 30 s ago")
+            HeraldLog.debug("Sync push skipped: another one refreshed less than 30 s ago")
+            return done()
         }
         lastSyncPushAt = now
-        syncMessages()
+        syncMessages(done)
     }
 
     /**
@@ -861,23 +899,51 @@ internal class HeraldCore(
     /**
      * Anonymous users sync too (as on iOS); the server returns empty lists for them. Identified without a token
      * on a server known to require one, it waits for [setUserToken] (which syncs) instead of collecting a 401.
+     * The request runs off the SDK thread; [done] runs on the SDK thread once this sync (and any asked for while it
+     * was in flight) has answered, or at once when there is nothing to do.
      */
-    fun syncMessages() {
-        if (!state.enabled || !remoteCollects) return
+    fun syncMessages(done: () -> Unit = {}) {
+        if (!state.enabled || !remoteCollects) return done()
+        if (syncing) {
+            // A sync for a possibly different user is in flight: run once more when it answers.
+            resyncRequested = true
+            return done()
+        }
+        resyncRequested = false
         val uid = state.userId
         val sentToken = if (uid != null) state.userToken else null
-        if (uid != null && sentToken == null && state.userTokenRequired) return HeraldLog.debug("Message sync waits for setUserToken")
-        val url = "$endpoint/api/v1/sdk/messages?deviceId=${encode(deviceId)}" + (uid?.let { "&userId=${encode(it)}" } ?: "")
+        if (uid != null && sentToken == null && state.userTokenRequired) {
+            HeraldLog.debug("Message sync waits for setUserToken")
+            return done()
+        }
+        val device = deviceId
+        val url = "$endpoint/api/v1/sdk/messages?deviceId=${encode(device)}" + (uid?.let { "&userId=${encode(it)}" } ?: "")
         val headers = buildMap {
             put("x-herald-app-key", appKey)
             sentToken?.let { put("x-herald-user-token", it) }
             state.etag?.let { put("If-None-Match", it) }
         }
-        val response = try {
-            transport.execute(HttpRequest("GET", url, headers))
-        } catch (e: Exception) {
-            return HeraldLog.info("Message sync failed (${e.javaClass.simpleName}); using cached messages")
+        val request = HttpRequest("GET", url, headers)
+        syncing = true
+        background {
+            val response = try {
+                transport.execute(request)
+            } catch (e: Exception) {
+                HeraldLog.info("Message sync failed (${e.javaClass.simpleName}); using cached messages")
+                null
+            }
+            runOnSdkThread {
+                syncing = false
+                // The user or device changed (identify, reset, wipeData) or the SDK was turned off meanwhile: not theirs.
+                if (response != null && state.enabled && state.userId == uid && state.deviceId == device) {
+                    handleSyncResponse(response, uid, sentToken)
+                }
+                if (resyncRequested) syncMessages(done) else done()
+            }
         }
+    }
+
+    private fun handleSyncResponse(response: HttpResponse, uid: String?, sentToken: String?) {
         if (response.status == 200 || response.status == 304) lastSyncAt = clock()
         when (response.status) {
             304 -> HeraldLog.debug("Messages unchanged")
@@ -916,7 +982,6 @@ internal class HeraldCore(
         payload.experiences?.takeIf { it != experiences.value }?.let { e ->
             experiences.value = e
             state.experiencesJson = toJsonValue(e.mapValues { (_, v) -> mapOf("variant" to v.variant, "value" to v.value) }).toString()
-            state.save()
         }
         val ids = payload.inAppMessages.map { it.id }.toSet()
         if (state.undeliveredIds.retainAll(ids)) state.save()

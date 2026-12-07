@@ -5,16 +5,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Identity, session, message cache and in-app history, persisted as one JSON file. */
+/**
+ * Identity, session and in-app history, persisted as one JSON file; the message cache and experiences have their own
+ * files, written only when a sync changes them.
+ */
 internal class StateStore(private val file: File) {
     var deviceId: String? = null
     var userId: String? = null
     var userToken: String? = null
     // The opt-out lives in its own marker file so a corrupt state file can never re-enable a disabled SDK.
     private val disabledMarker = File(file.parentFile, "${file.name}.disabled")
-    var enabled: Boolean
-        get() = !disabledMarker.exists()
+    var enabled: Boolean = !disabledMarker.exists()
         set(value) {
+            field = value
             if (value) {
                 disabledMarker.delete()
             } else {
@@ -29,9 +32,20 @@ internal class StateStore(private val file: File) {
     var sessionStart: Long = 0
     var lastActivity: Long = 0
     var etag: String? = null
-    var messagesBody: String? = null
+    private val messagesFile = File(file.parentFile, "herald_messages.json")
+    private val experiencesFile = File(file.parentFile, "herald_experiences.json")
+    /** The last `GET /messages` body. */
+    var messagesBody: String? = readOrNull(messagesFile)
+        set(value) {
+            field = value
+            store(messagesFile, value)
+        }
     /** The `experiences` object of the last sync that carried one (JSON), kept apart from [messagesBody]. */
-    var experiencesJson: String? = null
+    var experiencesJson: String? = readOrNull(experiencesFile)
+        set(value) {
+            field = value
+            store(experiencesFile, value)
+        }
     val dismissedCardIds: MutableSet<String> = mutableSetOf()
     val lastShown: MutableMap<String, Long> = mutableMapOf()
     /** Triggered in-app messages not shown yet, oldest first (persisted key kept from the first release). */
@@ -75,8 +89,6 @@ internal class StateStore(private val file: File) {
             .put("sessionStart", sessionStart)
             .put("lastActivity", lastActivity)
             .putOpt("etag", etag)
-            .putOpt("messagesBody", messagesBody)
-            .putOpt("experiencesJson", experiencesJson)
             .put("dismissedCardIds", JSONArray(dismissedCardIds.toList()))
             .put("lastShown", JSONObject(lastShown.toMap()))
             .put("undeliveredIds", JSONArray(undeliveredIds.toList()))
@@ -99,6 +111,19 @@ internal class StateStore(private val file: File) {
 
     fun delete() {
         file.delete()
+        messagesFile.delete()
+        experiencesFile.delete()
+    }
+
+    private fun readOrNull(source: File): String? = if (source.exists()) runCatching { source.readText() }.getOrNull() else null
+
+    /** Like [save]: nothing is written while wiped (no device id). */
+    private fun store(target: File, text: String?) {
+        try {
+            if (text == null) target.delete() else if (deviceId != null) target.writeAtomically(text)
+        } catch (e: Exception) {
+            HeraldLog.error("Could not persist SDK state", e)
+        }
     }
 
     companion object {
@@ -149,8 +174,9 @@ internal class StateStore(private val file: File) {
             sessionStart = json.num("sessionStart")?.toLong() ?: 0
             lastActivity = json.num("lastActivity")?.toLong() ?: 0
             etag = json.str("etag")
-            messagesBody = json.str("messagesBody")
-            experiencesJson = json.str("experiencesJson")
+            // State from SDKs up to 0.7.0 kept these inline: moved to their own files once.
+            if (messagesBody == null) json.str("messagesBody")?.let { messagesBody = it }
+            if (experiencesJson == null) json.str("experiencesJson")?.let { experiencesJson = it }
             userTokenRequired = json.optBoolean("userTokenRequired", false)
             heraldId = json.str("heraldId")
             appVersion = json.str("appVersion")

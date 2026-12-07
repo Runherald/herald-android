@@ -487,9 +487,10 @@ object Herald {
         val done = CountDownLatch(1)
         submit { core ->
             try {
-                core.syncFromPush()
-            } finally {
+                core.syncFromPush { done.countDown() }
+            } catch (e: Exception) {
                 done.countDown()
+                throw e
             }
         }
         if (!done.await(SYNC_PUSH_WAIT_MS, TimeUnit.MILLISECONDS)) HeraldLog.info("Sync push refresh still running after ${SYNC_PUSH_WAIT_MS} ms")

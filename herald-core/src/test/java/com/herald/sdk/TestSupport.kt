@@ -76,6 +76,7 @@ internal class CoreHarness(
         context: DeviceContext = fixtureContext,
         mainDispatcher: kotlinx.coroutines.CoroutineDispatcher? = null,
         onRemoteConfigVersion: (String?) -> Unit = {},
+        background: (() -> Unit) -> Unit = { it() },
     ) = HeraldCore(
         dir = dir,
         appKey = "pk_test",
@@ -93,7 +94,7 @@ internal class CoreHarness(
         random = Random(42),
         newId = { ids.next() },
         mainDispatcher = mainDispatcher,
-        background = { it() },
+        background = background,
         onRemoteConfigVersion = onRemoteConfigVersion,
     )
 }
