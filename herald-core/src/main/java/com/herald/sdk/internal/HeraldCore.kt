@@ -868,12 +868,14 @@ internal class HeraldCore(
 
     private fun postAttribution(key: String, url: String, referrer: String?, resend: Boolean) {
         try {
-            if (referrer == null || !state.enabled) return
+            if (!state.enabled) return
+            // No referrer still starts the 7-day window, so a sideloaded install stops asking.
+            if (state.attributionFirstAttemptAt == 0L) state.attributionFirstAttemptAt = clock().also { state.save() }
+            if (referrer == null) return
             val userId = state.userId
             val body = JSONObject().put("deviceId", deviceId).putOpt("userId", userId).put("platform", "android")
                 .put("installReferrer", referrer).put("trackingConsent", state.adTrackingConsent)
                 .put("appVersion", contextProvider().appVersion.take(32)).toString() // Adivo caps appVersion at 32
-            if (state.attributionFirstAttemptAt == 0L) state.attributionFirstAttemptAt = clock()
             val headers = mapOf("Content-Type" to "application/json", "Authorization" to "Bearer $key")
             val status = try {
                 transport.execute(HttpRequest("POST", "$url/v1/attribution", headers, body)).status
@@ -881,6 +883,7 @@ internal class HeraldCore(
                 HeraldLog.info("Install attribution not sent (${e.javaClass.simpleName}); will retry next launch")
                 null
             }
+            if (!state.enabled) return // wiped while in flight: don't mark the fresh install as sent
             val settled = status != null && status in 200..499 && status != 429
             if (settled && status !in 200..299) HeraldLog.warn("Adivo refused the install attribution ($status); not retrying")
             if (settled && resend) {
