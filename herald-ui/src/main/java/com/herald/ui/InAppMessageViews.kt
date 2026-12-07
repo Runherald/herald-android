@@ -353,8 +353,9 @@ fun HtmlMessageView(message: InAppMessage, actions: InAppMessageActions, theme: 
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             // Redirects, meta refreshes and frame loads are blocked silently; only a tap is a click.
-                            if (isUserNavigation(request.isForMainFrame, request.hasGesture())) {
-                                actions.bodyClicked(request.url.toString())
+                            val url = request.url.toString()
+                            if (isUserNavigation(request.isForMainFrame, request.hasGesture()) && opensOutside(url)) {
+                                actions.bodyClicked(url)
                             }
                             return true
                         }
@@ -384,6 +385,12 @@ private val DESTROYED = Any()
 
 /** Only a main-frame navigation the user started (a link tap) counts as a click and leaves the app. */
 internal fun isUserNavigation(isMainFrame: Boolean, hasGesture: Boolean) = isMainFrame && hasGesture
+
+/** Never hands file, content, javascript, data, about or blob URLs (or ones without a scheme) to the app, as iOS. */
+internal fun opensOutside(url: String): Boolean {
+    val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(url)?.groupValues?.get(1)?.lowercase() ?: return false
+    return scheme !in setOf("file", "content", "javascript", "data", "about", "blob")
+}
 
 /** The `herald` object the HTML message's JavaScript sees. Calls arrive on a WebView thread. */
 private class HtmlBridge(private val view: WebView, private val actions: InAppMessageActions) {

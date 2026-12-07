@@ -60,6 +60,11 @@ class FeedLogicTest {
         assertTrue(isUserNavigation(isMainFrame = true, hasGesture = true))
         assertFalse(isUserNavigation(isMainFrame = true, hasGesture = false)) // redirect, meta refresh
         assertFalse(isUserNavigation(isMainFrame = false, hasGesture = true)) // iframe
+        // Audit K1-09: the same schemes iOS refuses (plus content:) never reach ACTION_VIEW or the deep link handler.
+        assertTrue(opensOutside("https://example.com/plus"))
+        assertTrue(opensOutside("lumen://plus"))
+        listOf("file:///sdcard/x", "CONTENT://com.host.app.provider/1", "javascript:alert(1)", "data:text/html,x", "about:blank", "blob:https://x/1", "relative/path")
+            .forEach { assertFalse(it, opensOutside(it)) }
     }
 
     @Test
