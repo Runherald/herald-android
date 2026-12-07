@@ -38,13 +38,18 @@ internal class FakeTransport : Transport {
     /** `GET /api/v1/sdk/config`; unchanged (304) unless a test says otherwise. */
     var configResponse: () -> HttpResponse = { HttpResponse(304, emptyMap(), "") }
 
-    val batches: List<JSONObject> get() = requests.filter { it.method == "POST" }.map { JSONObject(it.body!!) }
+    /** `POST {adivoURL}/v1/attribution`; 201 unless a test says otherwise. */
+    var attributionResponse: () -> HttpResponse = { HttpResponse(201, emptyMap(), "{}") }
+
+    val batches: List<JSONObject> get() = requests.filter { it.method == "POST" && !it.url.endsWith("/v1/attribution") }.map { JSONObject(it.body!!) }
+    val attributions: List<HttpRequest> get() = requests.filter { it.url.endsWith("/v1/attribution") }
     val gets: List<HttpRequest> get() = requests.filter { it.method == "GET" && !it.url.endsWith("/sdk/config") }
     val configs: List<HttpRequest> get() = requests.filter { it.url.endsWith("/sdk/config") }
 
     override fun execute(request: HttpRequest): HttpResponse {
         requests += request
         return when {
+            request.url.endsWith("/v1/attribution") -> attributionResponse()
             request.method == "POST" -> batchResponse()
             request.url.endsWith("/sdk/config") -> configResponse()
             else -> messagesResponse(request)
@@ -76,6 +81,7 @@ internal class CoreHarness(
         context: DeviceContext = fixtureContext,
         mainDispatcher: kotlinx.coroutines.CoroutineDispatcher? = null,
         onRemoteConfigVersion: (String?) -> Unit = {},
+        installReferrer: () -> String? = { null },
     ) = HeraldCore(
         dir = dir,
         appKey = "pk_test",
@@ -95,5 +101,6 @@ internal class CoreHarness(
         mainDispatcher = mainDispatcher,
         background = { it() },
         onRemoteConfigVersion = onRemoteConfigVersion,
+        installReferrer = installReferrer,
     )
 }
