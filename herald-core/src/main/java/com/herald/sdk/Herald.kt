@@ -447,6 +447,10 @@ object Herald {
         } else if (!isTrustedTap(intent?.getStringExtra(HeraldPushPayload.KEY_TAP_TOKEN))) {
             HeraldLog.warn("Ignored a notification intent without this app's Herald tap token")
             false
+        } else if (intent != null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            // Reopened from Recents: Android hands back the task's original intent, extras and all. That tap was
+            // already handled when it happened, so nothing is logged or opened again.
+            true
         } else {
             intent?.removeExtra(HeraldPushPayload.KEY_TAP_TOKEN)
             // Remove the extras so a re-delivered intent (rotation, recreation) is not counted twice.
