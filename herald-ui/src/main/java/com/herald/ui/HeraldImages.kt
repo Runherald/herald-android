@@ -72,7 +72,8 @@ internal object HeraldImages {
     private fun read(context: Context, url: String): ByteArray? {
         val uri = Uri.parse(url)
         return when (uri.scheme?.lowercase()) {
-            "https", "http" -> {
+            // https only: an http image could be swapped by anyone on the network path.
+            "https" -> {
                 val connection = URL(url).openConnection() as HttpURLConnection
                 try {
                     connection.connectTimeout = TIMEOUT_MS
