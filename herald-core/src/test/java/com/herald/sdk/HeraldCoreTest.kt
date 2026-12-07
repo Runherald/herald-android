@@ -580,4 +580,31 @@ class HeraldCoreTest {
         assertEquals(2, hh.transport.batches.size)
         assertEquals(1, hh.transport.gets.size)
     }
+
+    // Audit K1-10: a refused (4xx) batch is dropped whole, but its `dropped` count waits for the next accepted batch.
+    @Test
+    fun refusedBatchKeepsTheDroppedCount() {
+        core.track("a", emptyMap())
+        core.queue.countDropped()
+        h.transport.batchResponse = status(400)
+        core.flush()
+        assertEquals(0, core.queue.size)
+        assertEquals(1, core.queue.dropped)
+    }
+
+    // Audit K1-08: setUserToken is kept while the SDK is off, and "" means no token (as on iOS).
+    @Test
+    fun userTokenSetWhileDisabledIsUsedOnceEnabled() {
+        core.setEnabled(false)
+        core.setUserToken("tok_1")
+        core.setEnabled(true)
+        core.identify("u_1", emptyMap())
+        core.flush()
+        assertEquals("tok_1", h.transport.requests.last { it.method == "POST" }.headers["x-herald-user-token"])
+
+        core.setUserToken("")
+        core.track("b", emptyMap())
+        core.flush()
+        assertFalse(h.transport.requests.last { it.method == "POST" }.headers.containsKey("x-herald-user-token"))
+    }
 }

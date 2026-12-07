@@ -79,7 +79,7 @@ internal class HeraldCore(
     val queue = EventQueue(File(dir, "herald_queue.json"), QUEUE_CAP)
     val engine = InAppEngine(clock, options.inAppMinimumIntervalSeconds * 1000, state.lastShown) {
         state.userId ?: InAppEngine.ANONYMOUS
-    }
+    }.also { it.lastDisplayAt = state.lastDisplayAt }
 
     /**
      * Hands a message to the presenter. Returns false when nothing can draw it right now; otherwise the
@@ -100,6 +100,9 @@ internal class HeraldCore(
     /** Asks for the current push token again (herald-fcm fetches it and calls [setPushToken]). Set by the facade. */
     var requestPushToken: (() -> Unit)? = null
     private var clickedOnScreen = false
+
+    /** The message on screen whose impression is logged: a re-presentation after [presenterGone] (rotation) logs none. */
+    private var impressedId: String? = null
 
     /**
      * Tooltips the presenter refused (their anchor isn't on screen): skipped so other pending messages can show, and
@@ -321,11 +324,13 @@ internal class HeraldCore(
     }
 
     /** Binds [token] to the current user. Call it after [identify]: identifying a different user clears it. */
-    fun setUserToken(token: String?) {
-        if (!state.enabled) return
+    fun setUserToken(input: String?) {
+        // Stored even while disabled, and "" means no token (as on iOS); only sending waits for setEnabled(true).
+        val token = input?.takeIf { it.isNotEmpty() }
         val changed = state.userToken != token
         state.userToken = token
         state.save()
+        if (!state.enabled) return
         // Events this user queued before the token arrived would otherwise be sent without it.
         val uid = state.userId
         if (token != null && uid != null) {
@@ -372,6 +377,7 @@ internal class HeraldCore(
         publishCards(emptyList())
         if (engine.onScreen != null) {
             engine.markDismissed()
+            impressedId = null
             dismissDisplay?.invoke()
         }
     }
@@ -453,6 +459,8 @@ internal class HeraldCore(
         queue.clear()
         clearUserState()
         state.lastShown.clear()
+        state.lastDisplayAt = null
+        engine.lastDisplayAt = null
         state.recentPushOpens.clear()
         state.deviceId = null
         state.pushToken = null
@@ -734,7 +742,8 @@ internal class HeraldCore(
             } else {
                 // 400/401/413 and other client errors never succeed on retry.
                 HeraldLog.error("Herald rejected a batch (${response.status}): ${response.body.take(300)}. Dropping ${batch.size} events.")
-                queue.remove(batch, dropped)
+                // The server records `dropped` only from accepted batches: keep it for the next one (as on iOS).
+                queue.remove(batch, 0)
             }
         }
         return true
@@ -1170,6 +1179,7 @@ internal class HeraldCore(
         // Stale confirmation (reset or user switch since the hand-off): ignore.
         if (engine.onScreen?.id != message.id) return
         engine.recordShown(message)
+        state.lastDisplayAt = engine.lastDisplayAt
         state.undeliveredIds.remove(message.id)
         state.save()
     }
@@ -1196,6 +1206,7 @@ internal class HeraldCore(
         if (engine.onScreen?.id != message.id) return
         engine.markDismissed()
         engine.revertShown(message)
+        state.lastDisplayAt = engine.lastDisplayAt
         if (message.id !in state.undeliveredIds) state.undeliveredIds.add(message.id)
         state.save()
     }
@@ -1215,8 +1226,11 @@ internal class HeraldCore(
         return true
     }
 
-    fun onInAppImpression(message: InAppMessage) =
+    fun onInAppImpression(message: InAppMessage) {
+        if (impressedId == message.id) return
+        impressedId = message.id
         logInteraction(message.id, "in_app", "impression", message.decisionId)
+    }
 
     fun onInAppVideo(message: InAppMessage, completed: Boolean) =
         logInteraction(message.id, "in_app", if (completed) "video_complete" else "video_play", message.decisionId)
@@ -1233,6 +1247,7 @@ internal class HeraldCore(
     fun onInAppDismiss(message: InAppMessage) {
         if (engine.onScreen?.id != message.id) return
         engine.markDismissed()
+        impressedId = null
         if (!clickedOnScreen) logInteraction(message.id, "in_app", "dismiss", message.decisionId)
         showPendingIfPossible()
     }

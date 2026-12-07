@@ -48,6 +48,8 @@ internal class StateStore(private val file: File) {
         }
     val dismissedCardIds: MutableSet<String> = mutableSetOf()
     val lastShown: MutableMap<String, Long> = mutableMapOf()
+    /** When the last in-app message showed, for the minimum interval (as on iOS). */
+    var lastDisplayAt: Long? = null
     /** Triggered in-app messages not shown yet, oldest first (persisted key kept from the first release). */
     val undeliveredIds: MutableList<String> = mutableListOf()
     /** Recently counted push opens (decision or message ids), oldest first. */
@@ -91,6 +93,7 @@ internal class StateStore(private val file: File) {
             .putOpt("etag", etag)
             .put("dismissedCardIds", JSONArray(dismissedCardIds.toList()))
             .put("lastShown", JSONObject(lastShown.toMap()))
+            .putOpt("lastDisplayAt", lastDisplayAt)
             .put("undeliveredIds", JSONArray(undeliveredIds.toList()))
             .put("recentPushOpens", JSONArray(recentPushOpens.toList()))
             .put("impressedCardIds", JSONArray(impressedCardIds.toList()))
@@ -172,6 +175,7 @@ internal class StateStore(private val file: File) {
             deferredPushSubscription = json.str("deferredPushSubscription")
             sessionId = json.str("sessionId")
             sessionStart = json.num("sessionStart")?.toLong() ?: 0
+            lastDisplayAt = json.num("lastDisplayAt")?.toLong()
             lastActivity = json.num("lastActivity")?.toLong() ?: 0
             etag = json.str("etag")
             // State from SDKs up to 0.7.0 kept these inline: moved to their own files once.
