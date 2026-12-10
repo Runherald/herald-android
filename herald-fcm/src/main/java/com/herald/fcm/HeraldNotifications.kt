@@ -365,7 +365,8 @@ object HeraldNotifications {
     }
 
     private fun downloadImage(url: String): Bitmap? {
-        if (!url.startsWith("https://") && !url.startsWith("http://")) return null
+        // https only: an http image could be swapped by anyone on the network path.
+        if (!url.startsWith("https://")) return null
         val connection = try {
             URL(url).openConnection() as HttpURLConnection
         } catch (e: Exception) {
