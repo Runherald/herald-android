@@ -2,6 +2,12 @@
 
 Releases follow the policy on [Versioning and support](https://heraldsdk.com/docs/operations/versioning-and-support). iOS and Android share version numbers.
 
+## Unreleased
+
+### Added
+
+- Install attribution to Adivo. New `HeraldOptions.adivoKey` and `adivoURL`: when both are set and the app includes `com.android.installreferrer:installreferrer` (a `compileOnly` dependency here, so the SDK still adds no runtime dependency), the SDK posts the Play install referrer to `{adivoURL}/v1/attribution` once per install, off the main thread, with the device id, platform, app version and `trackingConsent`. No referrer, no request. 2xx settles it, a 4xx other than 429 gives up, anything else retries at the next launch for 7 days. The first `identify` after it with a user id it didn't carry re-sends it once with `userId`. `Herald.setAdTrackingConsent(consent)` sets `trackingConsent` (false until called, persisted); the SDK never reads the advertising ID. `consumer-rules.pro` adds `-dontwarn com.android.installreferrer.**` for apps without the library.
+
 ## 0.7.0
 
 ### Added

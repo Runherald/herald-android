@@ -57,6 +57,8 @@ internal class HeraldCore(
     private val background: (() -> Unit) -> Unit = { work -> thread(isDaemon = true, name = "herald-network") { work() } },
     /** Told the remote config version whenever it changes (cached at launch, then fetched): `Herald.remoteConfigVersion`. */
     private val onRemoteConfigVersion: (String?) -> Unit = {},
+    /** The Play install referrer, or null without the Install Referrer library; blocking, called via [background]. */
+    private val installReferrer: () -> String? = { null },
 ) {
     private val endpoint = endpoint.trimEnd('/')
     private val state = StateStore(File(dir, StateStore.FILE_NAME))
@@ -321,6 +323,7 @@ internal class HeraldCore(
         if (changed) state.pushToken?.let(::enqueuePushToken)
         // Same session, now identified: fetch this user's messages. A switch starts a session, which syncs.
         if (previous == null) syncMessages()
+        sendAttribution() // the one re-send with the user id, when attribution went out without it
     }
 
     /** Binds [token] to the current user. Call it after [identify]: identifying a different user clears it. */
@@ -473,6 +476,11 @@ internal class HeraldCore(
         state.sessionIndex = 0
         state.lastSessionId = null
         state.consent = null
+        state.attributionStatus = null
+        state.attributionFirstAttemptAt = 0
+        state.attributionUserId = null
+        state.attributionResent = false
+        state.adTrackingConsent = false
         state.enabled = false
         state.delete()
         failures = 0
@@ -860,6 +868,82 @@ internal class HeraldCore(
     fun clearConsent() {
         state.consent = null
         state.save()
+    }
+
+    // endregion
+
+    // region install attribution (Adivo)
+
+    private var attributionInFlight = false
+
+    fun setAdTrackingConsent(consent: Boolean) {
+        state.adTrackingConsent = consent
+        state.save()
+    }
+
+    /**
+     * With `adivoKey` and `adivoURL`: posts this install's Play install referrer to Adivo once, then once more with
+     * the user id when a user not in the accepted request is identified. No referrer, no request. 2xx settles it, a 4xx
+     * (not 429) gives up, anything else retries at the next launch for 7 days from the first request. Same rules as iOS.
+     */
+    fun sendAttribution() {
+        val key = options.adivoKey?.takeIf { it.isNotEmpty() } ?: return
+        val url = options.adivoURL?.takeIf { it.isNotEmpty() }?.trimEnd('/')
+            ?: return HeraldLog.warn("adivoKey is set without adivoURL; install attribution is off")
+        if (!state.enabled || !remoteCollects || attributionInFlight) return
+        val resend = when (state.attributionStatus) {
+            null -> false
+            ATTRIBUTION_SENT -> if (state.attributionResent || state.userId in setOf(null, state.attributionUserId)) return else true
+            else -> return
+        }
+        val first = state.attributionFirstAttemptAt
+        if (!resend && first > 0 && clock() - first > ATTRIBUTION_WINDOW_MS) {
+            state.attributionStatus = ATTRIBUTION_GAVE_UP
+            return state.save()
+        }
+        attributionInFlight = true
+        background {
+            val referrer = try {
+                installReferrer()
+            } catch (e: Exception) {
+                null
+            }
+            runOnSdkThread { postAttribution(key, url, referrer, resend) }
+        }
+    }
+
+    private fun postAttribution(key: String, url: String, referrer: String?, resend: Boolean) {
+        try {
+            if (!state.enabled) return
+            // No referrer still starts the 7-day window, so a sideloaded install stops asking.
+            if (state.attributionFirstAttemptAt == 0L) state.attributionFirstAttemptAt = clock().also { state.save() }
+            if (referrer == null) return
+            val userId = state.userId
+            val body = JSONObject().put("deviceId", deviceId).putOpt("userId", userId).put("platform", "android")
+                .put("installReferrer", referrer).put("trackingConsent", state.adTrackingConsent)
+                .put("appVersion", contextProvider().appVersion.take(32)).toString() // Adivo caps appVersion at 32
+            val headers = mapOf("Content-Type" to "application/json", "Authorization" to "Bearer $key")
+            val status = try {
+                transport.execute(HttpRequest("POST", "$url/v1/attribution", headers, body)).status
+            } catch (e: Exception) {
+                HeraldLog.info("Install attribution not sent (${e.javaClass.simpleName}); will retry next launch")
+                null
+            }
+            if (!state.enabled) return // wiped while in flight: don't mark the fresh install as sent
+            val settled = status != null && status in 200..499 && status != 429
+            if (settled && status !in 200..299) HeraldLog.warn("Adivo refused the install attribution ($status); not retrying")
+            if (settled && resend) {
+                state.attributionResent = true
+            } else if (settled) {
+                state.attributionStatus = if (status in 200..299) ATTRIBUTION_SENT else ATTRIBUTION_GAVE_UP
+                state.attributionUserId = userId
+            }
+            state.save()
+        } finally {
+            attributionInFlight = false
+        }
+        // Identified while the first request was in flight: the re-send goes now.
+        if (!resend && state.attributionStatus == ATTRIBUTION_SENT) sendAttribution()
     }
 
     // endregion
@@ -1294,6 +1378,9 @@ internal class HeraldCore(
         const val BANNER_SYNC_INTERVAL_MS = 30 * 60_000L
         const val CONFIG_FETCH_INTERVAL_MS = 3_600_000L
         val DELIVERY_TYPES = setOf("push_token", "subscription")
+        const val ATTRIBUTION_SENT = "sent"
+        const val ATTRIBUTION_GAVE_UP = "gave_up"
+        const val ATTRIBUTION_WINDOW_MS = 7 * 86_400_000L
         private val SCHEME = Regex("^([A-Za-z][A-Za-z0-9+.-]*):")
     }
 }

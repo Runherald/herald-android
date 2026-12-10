@@ -18,6 +18,7 @@ import com.herald.sdk.internal.ForegroundTracker
 import com.herald.sdk.internal.HeraldCore
 import com.herald.sdk.internal.HeraldLog
 import com.herald.sdk.internal.HttpUrlConnectionTransport
+import com.herald.sdk.internal.InstallReferrer
 import com.herald.sdk.internal.PendingCalls
 import com.herald.sdk.internal.PushPermissionRequest
 import com.herald.sdk.internal.StateStore
@@ -175,6 +176,7 @@ object Herald {
                             experiences = _experiences,
                             mainDispatcher = Dispatchers.Main.immediate,
                             onRemoteConfigVersion = { remoteConfigVersion = it },
+                            installReferrer = { InstallReferrer.read(app) },
                         ).also {
                             it.display = ::display
                             it.dismissDisplay = ::dismissDisplay
@@ -189,6 +191,7 @@ object Herald {
                     pending.start { block -> newScope.launch { runCall(block) } }
                 }
                 submit { it.fetchConfig() } // after the buffered calls, so none waits on the network
+                submit { it.sendAttribution() }
                 (app as? Application)?.registerActivityLifecycleCallbacks(lifecycle)
             }
         }
@@ -397,6 +400,13 @@ object Herald {
     /** Stops sending the consent record. */
     @JvmStatic
     fun clearConsent() = submit { it.clearConsent() }
+
+    /**
+     * Whether the person agreed to ad tracking, sent as `trackingConsent` with install attribution (`adivoKey`).
+     * False until your app passes true; persisted. The SDK never reads the advertising ID.
+     */
+    @JvmStatic
+    fun setAdTrackingConsent(consent: Boolean) = submit { it.setAdTrackingConsent(consent) }
 
     // Push
 

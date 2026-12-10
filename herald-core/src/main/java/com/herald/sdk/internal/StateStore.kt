@@ -73,6 +73,16 @@ internal class StateStore(private val file: File) {
     var inBackground = false
     /** The app's `setConsent` record (`basis`, `documentId`, `documentVersion`, `recordedAt`), sent in each batch's context. */
     var consent: JSONObject? = null
+    /** Install attribution to Adivo: `sent` or `gave_up` once settled; null while it may still be sent. */
+    var attributionStatus: String? = null
+    /** The first attribution request (ms); after 7 days without a 2xx it gives up. 0: none yet. */
+    var attributionFirstAttemptAt: Long = 0
+    /** The user id the accepted attribution carried; null when it carried none. */
+    var attributionUserId: String? = null
+    /** The one re-send with a user id is settled (accepted or refused). */
+    var attributionResent = false
+    /** The app's `setAdTrackingConsent`; false until the app says otherwise. */
+    var adTrackingConsent = false
 
     init {
         load()
@@ -105,6 +115,11 @@ internal class StateStore(private val file: File) {
             .putOpt("lastSessionId", lastSessionId)
             .put("inBackground", inBackground)
             .putOpt("consent", consent)
+            .putOpt("attributionStatus", attributionStatus)
+            .put("attributionFirstAttemptAt", attributionFirstAttemptAt)
+            .putOpt("attributionUserId", attributionUserId)
+            .put("attributionResent", attributionResent)
+            .put("adTrackingConsent", adTrackingConsent)
         try {
             file.writeAtomically(json.toString())
         } catch (e: Exception) {
@@ -189,6 +204,11 @@ internal class StateStore(private val file: File) {
             lastSessionId = json.str("lastSessionId")
             inBackground = json.optBoolean("inBackground", false)
             consent = json.obj("consent")
+            attributionStatus = json.str("attributionStatus")
+            attributionFirstAttemptAt = json.num("attributionFirstAttemptAt")?.toLong() ?: 0
+            attributionUserId = json.str("attributionUserId")
+            attributionResent = json.optBoolean("attributionResent", false)
+            adTrackingConsent = json.optBoolean("adTrackingConsent", false)
             json.arr("dismissedCardIds")?.let { a -> (0 until a.length()).forEach { i -> (a.opt(i) as? String)?.let(dismissedCardIds::add) } }
             json.arr("undeliveredIds")?.let { a -> (0 until a.length()).forEach { i -> (a.opt(i) as? String)?.let(undeliveredIds::add) } }
             json.arr("recentPushOpens")?.let { a -> (0 until a.length()).forEach { i -> (a.opt(i) as? String)?.let(recentPushOpens::add) } }

@@ -33,6 +33,10 @@ data class HeraldOptions(
     val trackDeepLinkQuery: Boolean = false,
     /** Queued events older than this are dropped before a batch is built and counted in `dropped` (Herald rejects SDK events over 30 days old). */
     val maxQueuedEventAgeDays: Long = 30,
+    /** Your Adivo publishable key (`ak_pub_…`). With [adivoURL], the SDK reports this install's Play install referrer to Adivo once. Null: nothing is sent. */
+    val adivoKey: String? = null,
+    /** Your Adivo API base URL; required with [adivoKey]. */
+    val adivoURL: String? = null,
 ) {
     // Resolved at use, so `copy(sessionTimeoutMinutes = …)` sets both too.
     @Suppress("DEPRECATION")
