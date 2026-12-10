@@ -304,4 +304,28 @@ class InAppDisplayTest {
         c.showPendingIfPossible() // what the Herald.inAppMessagePresenter setter submits
         assertEquals(1, offered.size)
     }
+
+    // Audit K1-06: the minimum interval's clock is persisted, so a cold start right after a display still waits.
+    @Test
+    fun minimumIntervalSurvivesRestart() {
+        core.track("workout_completed", mapOf("minutes" to 32))
+        assertEquals(1, shown.size)
+        h.clock.advance(1_000)
+        assertFalse(h.newCore().engine.intervalElapsed())
+        h.clock.advance(30_000)
+        assertTrue(h.newCore().engine.intervalElapsed())
+    }
+
+    // Audit K1-07: rotating while a message is up re-presents it in the new activity; the new view's impression
+    // callback must not log a second impression.
+    @Test
+    fun representationAfterPresenterGoneLogsOneImpression() {
+        core.track("workout_completed", mapOf("minutes" to 32))
+        core.onInAppImpression(shown.single())
+        core.presenterGone(shown.single())
+        core.showPendingIfPossible()
+        core.onInAppImpression(shown.last())
+        assertEquals(2, shown.size)
+        assertEquals(1, interactions().count { it.getString("action") == "impression" && it.getString("messageId") == "msg_2" })
+    }
 }

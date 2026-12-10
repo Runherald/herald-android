@@ -538,4 +538,73 @@ class HeraldCoreTest {
         java.io.File(h.dir, "herald_state.json").writeText("{corrupt")
         assertFalse(h.newCore().enabled)
     }
+
+    // Audit K1-04: the message cache has its own file, so a state save (impression, dismissal, activity) never
+    // rewrites it; state from older SDKs with the body inline is moved there once.
+    @Test
+    fun messageCacheLivesOutsideTheStateFile() {
+        core.identify("u_1", emptyMap())
+        val stateFile = java.io.File(h.dir, "herald_state.json")
+        assertFalse(JSONObject(stateFile.readText()).has("messagesBody"))
+        val body = java.io.File(h.dir, "herald_messages.json").readText()
+        h.cards.value = emptyList()
+        h.newCore()
+        assertTrue(h.cards.value.isNotEmpty())
+
+        java.io.File(h.dir, "herald_messages.json").delete()
+        stateFile.writeText(JSONObject(stateFile.readText()).put("messagesBody", body).toString())
+        h.cards.value = emptyList()
+        h.newCore().track("x", emptyMap())
+        assertTrue(h.cards.value.isNotEmpty())
+        assertEquals(body, java.io.File(h.dir, "herald_messages.json").readText())
+        assertFalse(JSONObject(stateFile.readText()).has("messagesBody"))
+    }
+
+    // Audit K1-01: requests run off the SDK thread. While the session's message sync and a batch are in flight,
+    // every call is recorded and on disk at once, the session's first event included.
+    @Test
+    fun callsReachDiskWhileRequestsAreInFlight() {
+        val inFlight = ArrayDeque<() -> Unit>()
+        val hh = CoreHarness(options = HeraldOptions(trackLifecycleEvents = false, flushAt = 2))
+        val c = hh.newCore(background = { inFlight.addLast(it) })
+        val onDisk = { com.herald.sdk.internal.EventQueue(java.io.File(hh.dir, "herald_queue.json")).size }
+        c.track("workout_completed", emptyMap()) // session_start (sync waits), the event, flushAt reached
+        c.track("during_flush", emptyMap())
+        assertEquals(3, onDisk())
+        assertTrue(hh.transport.requests.isEmpty())
+        assertEquals(2, inFlight.size) // the sync and one batch; another flush waits for the batch
+        c.flush()
+        assertEquals(2, inFlight.size)
+        while (inFlight.isNotEmpty()) inFlight.removeFirst()()
+        assertEquals(0, c.queue.size)
+        assertEquals(2, hh.transport.batches.size)
+        assertEquals(1, hh.transport.gets.size)
+    }
+
+    // Audit K1-10: a refused (4xx) batch is dropped whole, but its `dropped` count waits for the next accepted batch.
+    @Test
+    fun refusedBatchKeepsTheDroppedCount() {
+        core.track("a", emptyMap())
+        core.queue.countDropped()
+        h.transport.batchResponse = status(400)
+        core.flush()
+        assertEquals(0, core.queue.size)
+        assertEquals(1, core.queue.dropped)
+    }
+
+    // Audit K1-08: setUserToken is kept while the SDK is off, and "" means no token (as on iOS).
+    @Test
+    fun userTokenSetWhileDisabledIsUsedOnceEnabled() {
+        core.setEnabled(false)
+        core.setUserToken("tok_1")
+        core.setEnabled(true)
+        core.identify("u_1", emptyMap())
+        core.flush()
+        assertEquals("tok_1", h.transport.requests.last { it.method == "POST" }.headers["x-herald-user-token"])
+
+        core.setUserToken("")
+        core.track("b", emptyMap())
+        core.flush()
+        assertFalse(h.transport.requests.last { it.method == "POST" }.headers.containsKey("x-herald-user-token"))
+    }
 }

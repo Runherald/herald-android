@@ -28,7 +28,8 @@ internal class InAppEngine(
     var messages: List<InAppMessage> = emptyList()
     var onScreen: InAppMessage? = null
         private set
-    private var lastDisplayAt: Long? = null
+    /** The last confirmed display (epoch ms); persisted by the owner, so the interval survives a cold start. */
+    var lastDisplayAt: Long? = null
 
     fun candidate(trigger: TriggerEvent): InAppMessage? {
         val now = clock()

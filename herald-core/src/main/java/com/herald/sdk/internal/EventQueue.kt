@@ -1,6 +1,5 @@
 package com.herald.sdk.internal
 
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -8,8 +7,10 @@ import java.io.File
 internal data class QueuedEvent(val userId: String?, val userToken: String?, val event: JSONObject)
 
 /**
- * Disk-backed FIFO of events. Survives process death; the oldest events are dropped past [cap]
- * and counted in [dropped] until a batch carrying that count is accepted.
+ * Disk-backed FIFO of events, one JSON object per line (as on iOS). Survives process death; the oldest events are
+ * dropped past [cap] and counted in [dropped] until a batch carrying that count is accepted. Appends are O(1); removals
+ * and overflow rewrite the file atomically. A `{"dropped":n}` line sets the count (the last one wins); a torn last line
+ * (crash mid-append) is skipped on load and the file is rewritten clean.
  */
 internal class EventQueue(private val file: File, private val cap: Int = 1000) {
     private val entries = ArrayDeque<QueuedEvent>()
@@ -25,11 +26,12 @@ internal class EventQueue(private val file: File, private val cap: Int = 1000) {
     /** Counts an event dropped before it was queued (reported in [dropped] like an overflow). */
     fun countDropped() {
         dropped++
-        persist()
+        append(JSONObject().put("dropped", dropped))
     }
 
     fun add(entry: QueuedEvent) {
         entries.addLast(entry)
+        if (entries.size <= cap) return append(line(entry))
         while (entries.size > cap) {
             entries.removeFirst()
             dropped++
@@ -44,9 +46,12 @@ internal class EventQueue(private val file: File, private val cap: Int = 1000) {
         return sendable.takeWhile { it.userId == first.userId }.take(max).toList()
     }
 
-    /** Removes [batch] (events from [peekBatch]) and subtracts the dropped count the batch reported. */
+    /**
+     * Removes [batch] (events from [peekBatch]) and subtracts the dropped count the batch reported. Matched by event
+     * object, so an entry [assignToken] replaced while the batch was in flight is still removed.
+     */
     fun remove(batch: List<QueuedEvent>, reportedDropped: Int) {
-        entries.removeAll { e -> batch.any { it === e } }
+        entries.removeAll { e -> batch.any { it.event === e.event } }
         dropped = (dropped - reportedDropped).coerceAtLeast(0)
         persist()
     }
@@ -83,19 +88,23 @@ internal class EventQueue(private val file: File, private val cap: Int = 1000) {
         file.delete()
     }
 
-    // shortcut: rewrites the whole file per change (<= 1000 small events); switch to append-only if profiling shows cost.
-    private fun persist() {
-        val arr = JSONArray()
-        entries.forEach { e ->
-            arr.put(
-                JSONObject()
-                    .put("u", e.userId ?: JSONObject.NULL)
-                    .put("t", e.userToken ?: JSONObject.NULL)
-                    .put("e", e.event),
-            )
-        }
+    private fun line(e: QueuedEvent): JSONObject =
+        JSONObject().put("u", e.userId ?: JSONObject.NULL).put("t", e.userToken ?: JSONObject.NULL).put("e", e.event)
+
+    private fun append(line: JSONObject) {
         try {
-            file.writeAtomically(JSONObject().put("dropped", dropped).put("entries", arr).toString())
+            file.parentFile?.mkdirs()
+            file.appendText("$line\n")
+        } catch (e: Exception) {
+            HeraldLog.error("Could not persist event queue", e)
+        }
+    }
+
+    private fun persist() {
+        val text = StringBuilder().append(JSONObject().put("dropped", dropped)).append('\n')
+        entries.forEach { text.append(line(it)).append('\n') }
+        try {
+            file.writeAtomically(text.toString())
         } catch (e: Exception) {
             HeraldLog.error("Could not persist event queue", e)
         }
@@ -103,18 +112,37 @@ internal class EventQueue(private val file: File, private val cap: Int = 1000) {
 
     private fun load() {
         if (!file.exists()) return
-        try {
-            val root = JSONObject(file.readText())
-            dropped = root.num("dropped")?.toInt() ?: 0
-            val arr = root.arr("entries") ?: return
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val event = o.obj("e") ?: continue
-                entries.addLast(QueuedEvent(o.str("u"), o.str("t"), event))
-            }
+        val text = try {
+            file.readText()
         } catch (e: Exception) {
-            HeraldLog.error("Event queue file unreadable; starting empty", e)
-            entries.clear()
+            return HeraldLog.error("Event queue file unreadable; starting empty", e)
         }
+        var rewrite = text.isNotEmpty() && !text.endsWith('\n')
+        for (raw in text.lineSequence()) {
+            if (raw.isBlank()) continue
+            val o = runCatching { JSONObject(raw) }.getOrNull()
+            if (o == null) {
+                rewrite = true
+                continue
+            }
+            o.num("dropped")?.let { dropped = it.toInt() }
+            val legacy = o.arr("entries") // the single-object file of SDKs up to 0.7.0
+            if (legacy != null) {
+                rewrite = true
+                for (i in 0 until legacy.length()) legacy.optJSONObject(i)?.let(::addLoaded)
+            } else if (!o.has("dropped")) {
+                addLoaded(o)
+            }
+        }
+        while (entries.size > cap) {
+            entries.removeFirst()
+            rewrite = true
+        }
+        if (rewrite) persist()
+    }
+
+    private fun addLoaded(o: JSONObject) {
+        val event = o.obj("e") ?: return
+        entries.addLast(QueuedEvent(o.str("u"), o.str("t"), event))
     }
 }
