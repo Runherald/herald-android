@@ -1,6 +1,6 @@
 # Herald Android SDK
 
-The Herald Android SDK connects an Android app to Herald. It identifies users, records events and attributes, registers the device for push through Firebase Cloud Messaging, and shows content cards and in-app messages. `herald-core` holds the core calls, `herald-ui` adds the default Jetpack Compose views, and `herald-fcm` adds the FCM messaging service, token sync and notification display.
+The Herald Android SDK connects an Android app to [Herald](https://runherald.com). It identifies users, records events and attributes, registers the device for push through Firebase Cloud Messaging, and shows content cards and in-app messages. `herald-core` holds the core calls, `herald-ui` adds the default Jetpack Compose views, and `herald-fcm` adds the FCM messaging service, token sync and notification display.
 
 ## Requirements
 
