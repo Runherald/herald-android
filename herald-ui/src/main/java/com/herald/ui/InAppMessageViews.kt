@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.herald.sdk.Herald
+import com.herald.sdk.HeraldModuleApi
 import com.herald.sdk.InAppButton
 import com.herald.sdk.InAppMessage
 import com.herald.sdk.InAppStyle
@@ -326,6 +328,7 @@ fun FullScreenMessageView(message: InAppMessage, actions: InAppMessageActions, t
  * close button sits at the top end, as on iOS.
  */
 @SuppressLint("SetJavaScriptEnabled")
+@OptIn(HeraldModuleApi::class)
 @Composable
 fun HtmlMessageView(message: InAppMessage, actions: InAppMessageActions, theme: HeraldTheme) {
     val colors = messageColors(message.style, theme)
@@ -354,7 +357,7 @@ fun HtmlMessageView(message: InAppMessage, actions: InAppMessageActions, theme: 
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             // Redirects, meta refreshes and frame loads are blocked silently; only a tap is a click.
                             val url = request.url.toString()
-                            if (isUserNavigation(request.isForMainFrame, request.hasGesture()) && opensOutside(url)) {
+                            if (isUserNavigation(request.isForMainFrame, request.hasGesture()) && Herald.opensOutside(url)) {
                                 actions.bodyClicked(url)
                             }
                             return true
@@ -371,7 +374,7 @@ fun HtmlMessageView(message: InAppMessage, actions: InAppMessageActions, theme: 
                         }
                     }
                     addJavascriptInterface(HtmlBridge(this, actions), "herald")
-                    loadDataWithBaseURL(null, message.content.html.orEmpty(), "text/html", "utf-8", null)
+                    loadDataWithBaseURL(null, withoutFrames(message.content.html.orEmpty()), "text/html", "utf-8", null)
                 }
             },
             onRelease = { if (it is WebView && it.tag !== DESTROYED) it.destroy() },
@@ -386,11 +389,9 @@ private val DESTROYED = Any()
 /** Only a main-frame navigation the user started (a link tap) counts as a click and leaves the app. */
 internal fun isUserNavigation(isMainFrame: Boolean, hasGesture: Boolean) = isMainFrame && hasGesture
 
-/** Never hands file, content, javascript, data, about or blob URLs (or ones without a scheme) to the app, as iOS. */
-internal fun opensOutside(url: String): Boolean {
-    val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(url)?.groupValues?.get(1)?.lowercase() ?: return false
-    return scheme !in setOf("file", "content", "javascript", "data", "about", "blob")
-}
+/** Blocks every iframe: `addJavascriptInterface` would hand the `herald` bridge to third-party frames too. */
+internal fun withoutFrames(html: String) =
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"frame-src 'none'; child-src 'none'\">$html"
 
 /** The `herald` object the HTML message's JavaScript sees. Calls arrive on a WebView thread. */
 private class HtmlBridge(private val view: WebView, private val actions: InAppMessageActions) {

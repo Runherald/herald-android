@@ -44,6 +44,9 @@ internal object VideoAutoplay {
     fun shouldPlay(visibleFraction: Float, autoplay: Boolean, reducedMotion: Boolean, failed: Boolean = false) =
         autoplay && !reducedMotion && !failed && visibleFraction >= 0.5f
 
+    /** The schemes images allow: http could be swapped on the network path, file and content could read private data. */
+    fun playable(url: String) = url.startsWith("https://", ignoreCase = true) || url.startsWith("android.resource://", ignoreCase = true)
+
     /** The system "remove animations" setting sets the animator duration scale to 0. */
     fun animationsRemoved(animatorDurationScale: Float) = animatorDurationScale == 0f
 
@@ -124,6 +127,7 @@ internal fun HeraldVideo(
     onPlay: () -> Unit,
     onComplete: () -> Unit,
 ) {
+    if (!VideoAutoplay.playable(url)) return CardImage(posterUrl, description = null, modifier)
     val context = LocalContext.current
     val reducedMotion = remember {
         VideoAutoplay.animationsRemoved(Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f))

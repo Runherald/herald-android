@@ -106,7 +106,7 @@ object Herald {
     private var core: HeraldCore? = null
 
     /** Calls made before [configure]; replayed in order once it runs. */
-    private val pending = PendingCalls<(HeraldCore) -> Unit>()
+    private val pending = PendingCalls<(HeraldCore?) -> Unit>()
 
     /** Main thread only: the prompt [requestPushAuthorization] showed; its answer is read when it closes. */
     private val pushPermission = PushPermissionRequest()
@@ -161,8 +161,10 @@ object Herald {
                 try {
                     newScope.launch {
                         val deviceContext = AndroidDeviceContext(app)
+                        val dir = StateStore.storageDir(app)
+                        TapToken.get(dir) // read here, so a notification tap never reads the file on the main thread
                         core = HeraldCore(
-                            dir = StateStore.storageDir(app),
+                            dir = dir,
                             appKey = appKey,
                             endpoint = endpoint,
                             options = options,
@@ -192,6 +194,7 @@ object Herald {
                 }
                 submit { it.fetchConfig() } // after the buffered calls, so none waits on the network
                 submit { it.sendAttribution() }
+                submit { it.retryPushUnsubscribe() }
                 (app as? Application)?.registerActivityLifecycleCallbacks(lifecycle)
             }
         }
@@ -301,8 +304,8 @@ object Herald {
     // Preferences
 
     /**
-     * The signed-in person's message preferences, for an in-app preference screen. Throws
-     * [HeraldPreferencesException.NotIdentified] before [identify].
+     * The signed-in person's message preferences, for an in-app preference screen. Throws only
+     * [HeraldPreferencesException]: NotIdentified before [identify], Network offline, Invalid for a malformed reply.
      */
     @JvmStatic
     suspend fun getPreferences(): HeraldPreferences = HeraldPreferences.parse(preferences(null, false))
@@ -319,7 +322,11 @@ object Herald {
 
     private suspend fun preferences(change: HeraldPreferences.OptOut?, enabled: Boolean): String =
         suspendCancellableCoroutine { continuation ->
-            val sent = trySubmit { core -> continuation.resumeWith(runCatching { core.preferences(change, enabled) }) }
+            // core is null when configure's launch failed: answer rather than leave the caller waiting.
+            val sent = tryRun { core ->
+                if (core == null) continuation.resumeWithException(HeraldPreferencesException.NotConfigured())
+                else core.preferences(change, enabled) { continuation.resumeWith(it) }
+            }
             if (!sent) continuation.resumeWithException(HeraldPreferencesException.NotConfigured())
         }
 
@@ -361,8 +368,9 @@ object Herald {
 
     /**
      * false stops all collection, sending and message display until set back to true. Persisted. Turning it off
-     * first sends one best-effort push unsubscribe for this device, so Herald stops sending it pushes (herald-fcm
-     * also stops showing them), and hides cached content cards until it is turned back on. Turning it back on
+     * first sends a push unsubscribe for this device (kept and retried at launch until Herald answers), so Herald
+     * stops sending it pushes (herald-fcm also stops showing them), and hides cached content cards until it is
+     * turned back on. Turning it back on
      * re-sends the stored push token and a push `subscribed` when notifications are enabled.
      */
     @JvmStatic
@@ -372,12 +380,17 @@ object Herald {
 
     /**
      * Deletes every piece of SDK data on the device, including queued events and cached cards, and disables the
-     * SDK. First sends one best-effort push unsubscribe for this device, as `setEnabled(false)` does.
-     * Call `setEnabled(true)` to start again with a new device id.
+     * SDK. First sends a push unsubscribe for this device, as `setEnabled(false)` does; only that request is kept
+     * until it is sent. Call `setEnabled(true)` to start again with a new device id.
      */
     @JvmStatic
     fun wipeData() {
-        if (trySubmit { it.wipeData() }) enabledState = false
+        val wiping = trySubmit { core ->
+            core.wipeData()
+            // herald-fcm's Live Update state; the geofence cache sits with the core's files, which the core deletes.
+            appContext?.getSharedPreferences("herald_live_updates", Context.MODE_PRIVATE)?.edit()?.clear()?.apply()
+        }
+        if (wiping) enabledState = false
     }
 
     /** The version of the remote SDK settings in use (cached or fetched), for debugging; null before any was fetched. */
@@ -446,15 +459,17 @@ object Herald {
     /**
      * Call from the activity that receives notification taps (`onCreate` and `onNewIntent`).
      * Logs the open, evaluates `push_open` in-app triggers and opens the deep link.
-     * Returns true when the intent came from a Herald notification: it must carry this install's tap token,
-     * which herald-fcm (and [HeraldPushPayload.putInto]) adds, so an intent another app sends is ignored.
+     * Returns true when the intent came from a Herald notification: one herald-fcm drew (it carries this install's
+     * tap token, which herald-fcm and [HeraldPushPayload.putInto] add), or one the system drew from an FCM
+     * notification message while the app was in the background (it carries FCM's `google.message_id`).
+     * Any other intent with Herald's extras is ignored.
      */
     @JvmStatic
     fun handleNotificationIntent(intent: Intent?): Boolean = try {
         val payload = HeraldPushPayload.fromIntent(intent)
         if (payload == null) {
             false
-        } else if (!isTrustedTap(intent?.getStringExtra(HeraldPushPayload.KEY_TAP_TOKEN))) {
+        } else if (!isHeraldTap(intent?.getStringExtra(HeraldPushPayload.KEY_TAP_TOKEN), intent?.getStringExtra(FCM_MESSAGE_ID), appContext?.let(::tapTokenDir))) {
             HeraldLog.warn("Ignored a notification intent without this app's Herald tap token")
             false
         } else if (intent != null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
@@ -463,6 +478,7 @@ object Herald {
             true
         } else {
             intent?.removeExtra(HeraldPushPayload.KEY_TAP_TOKEN)
+            intent?.removeExtra(FCM_MESSAGE_ID)
             // Remove the extras so a re-delivered intent (rotation, recreation) is not counted twice.
             intent?.removeExtra(HeraldPushPayload.KEY_DECISION_ID)
             intent?.removeExtra(HeraldPushPayload.KEY_MESSAGE_ID)
@@ -523,10 +539,15 @@ object Herald {
         return TapToken.get(tapTokenDir(ctx))
     }
 
-    private fun isTrustedTap(presented: String?): Boolean {
-        val ctx = appContext ?: return false
-        return TapToken.matches(tapTokenDir(ctx), presented)
-    }
+    /**
+     * A tap herald-fcm drew carries the tap token. A background FCM notification message is drawn by the system,
+     * which puts the message's extras plus [FCM_MESSAGE_ID] (never the token) on the launch intent.
+     */
+    internal fun isHeraldTap(presentedToken: String?, fcmMessageId: String?, dir: File?): Boolean =
+        !fcmMessageId.isNullOrEmpty() || (dir != null && TapToken.matches(dir, presentedToken))
+
+    /** The extra the system adds to the launch intent when the user taps a notification FCM drew itself. */
+    private const val FCM_MESSAGE_ID = "google.message_id"
 
     /** Action-button taps do not auto-cancel a notification, so clear the one the tap came from. */
     private fun cancelNotification(intent: Intent?) {
@@ -631,18 +652,50 @@ object Herald {
     /**
      * Routes a deep link or URL through [deepLinkHandler], falling back to ACTION_VIEW. Presenters use it for
      * button and click actions. Sends `$deep_link_opened` (source `link`) unless `trackDeepLinks` is off.
+     * file, content, javascript, data, about, blob and intent URLs are never opened. A link without a scheme
+     * (`/plans/1`) goes only to [deepLinkHandler]; ACTION_VIEW never gets it.
      */
     @JvmStatic
     fun openUrl(url: String) = openUrl(url, "link")
 
     /** [source] is `push` for a notification tap, `link` otherwise; sent in `$deep_link_opened`. */
     internal fun openUrl(url: String, source: String) {
+        val scheme = schemeOf(url)
+        if (scheme in BLOCKED_SCHEMES) return HeraldLog.warn("Refused to open a $scheme: link")
         submit { it.deepLinkOpened(url, source) }
         guard("openUrl") {
             if (deepLinkHandler?.invoke(url) == true) return@guard
+            if (scheme == null) return@guard HeraldLog.warn("A link without a scheme opens only through deepLinkHandler")
             val context = appContext ?: return@guard
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+    }
+
+    /**
+     * For Herald's own modules: whether a link from a message may leave the SDK. Never file, content, javascript,
+     * data, about, blob or intent URLs ([BLOCKED_SCHEMES]), or ones without a scheme.
+     */
+    @HeraldModuleApi
+    fun opensOutside(url: String): Boolean = schemeOf(url).let { it != null && it !in BLOCKED_SCHEMES }
+
+    private fun schemeOf(url: String) = Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(url)?.groupValues?.get(1)?.lowercase()
+
+    /** Could reach private data or launch arbitrary components. Same list as iOS, plus content and intent. */
+    private val BLOCKED_SCHEMES = setOf("file", "content", "javascript", "data", "about", "blob", "intent")
+
+    /** For Herald's own modules (herald-ui): offers pending in-app messages again, minimum interval included. */
+    @HeraldModuleApi
+    fun showPending() = submit { it.showPendingIfPossible() }
+
+    /**
+     * For Herald's own modules (herald-geofence): blocks until the calls made before it have run (so their events
+     * are on disk), at most [timeoutMs]. Returns at once before [configure]. Never call it on the main thread.
+     */
+    @HeraldModuleApi
+    fun awaitCalls(timeoutMs: Long) {
+        if (scope == null) return
+        val done = CountDownLatch(1)
+        if (tryRun { done.countDown() }) done.await(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
     // Internals
@@ -664,7 +717,10 @@ object Herald {
     }
 
     /** Returns false when the call was dropped (more than 1,000 calls before [configure]). */
-    private fun trySubmit(block: (HeraldCore) -> Unit): Boolean {
+    private fun trySubmit(block: (HeraldCore) -> Unit): Boolean = tryRun { core -> core?.let(block) }
+
+    /** Like [trySubmit], but [block] also runs (with null) when the core could not be built. */
+    private fun tryRun(block: (HeraldCore?) -> Unit): Boolean {
         when (pending.offer(block)) {
             PendingCalls.Offer.BUFFERED -> return true
             PendingCalls.Offer.DROPPED -> return false
@@ -673,9 +729,9 @@ object Herald {
         return true
     }
 
-    private fun runCall(block: (HeraldCore) -> Unit) {
+    private fun runCall(block: (HeraldCore?) -> Unit) {
         try {
-            core?.let(block)
+            block(core)
         } catch (e: Exception) {
             HeraldLog.error("Herald call failed", e)
         }

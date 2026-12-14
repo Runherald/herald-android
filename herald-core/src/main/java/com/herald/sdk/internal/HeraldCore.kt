@@ -65,6 +65,12 @@ internal class HeraldCore(
     private val localOptions = options
     private val remoteConfigFile = File(dir, "herald_remote_config.json")
 
+    /** A push unsubscribe not yet answered; [wipeData] keeps it until it is sent. */
+    private val pendingUnsubscribeFile = File(dir, "herald_push_unsubscribe.json")
+
+    /** herald-geofence's list and crossing times, deleted by [wipeData]. */
+    private val geofencesFile = File(dir, "herald_geofences.json")
+
     /** The cached or fetched remote settings, applied before anything is recorded. `enabled: false` is the kill switch. */
     private var remote: RemoteConfig? = runCatching { remoteConfigFile.readText() }.getOrNull()?.let { RemoteConfig.parse(it, appKey) }
 
@@ -157,6 +163,12 @@ internal class HeraldCore(
     init {
         onRemoteConfigVersion(remote?.version)
         val freshInstall = state.deviceId == null && state.enabled
+        // Install attribution is for new installs: older state (and a wiped install) is marked settled without sending.
+        if (freshInstall) {
+            state.attributionFirstAttemptAt = clock()
+        } else if (state.attributionStatus == null && state.attributionFirstAttemptAt == 0L) {
+            state.attributionStatus = ATTRIBUTION_GAVE_UP
+        }
         ensureDeviceId()
         heraldId.value = state.heraldId
         state.messagesBody?.let(MessageParser::parse)?.let(::apply)
@@ -397,7 +409,10 @@ internal class HeraldCore(
         ensureDeviceId()
         state.messagesBody?.let(MessageParser::parse)?.let(::apply)
         if (foreground) onForeground(lifecycle = false) // start the session now, as iOS does
-        if (!wasEnabled) restorePushIfAuthorized()
+        if (!wasEnabled) {
+            pendingUnsubscribeFile.delete() // an unsubscribe still unsent would undo the re-subscribe
+            restorePushIfAuthorized()
+        }
     }
 
     /**
@@ -415,7 +430,7 @@ internal class HeraldCore(
 
     /**
      * Before the SDK goes quiet, tells Herald to stop pushing to this device: one `subscription push
-     * unsubscribed` batch, sent once off the SDK thread and never queued or retried (best effort).
+     * unsubscribed` batch, kept in its own file (which [wipeData] leaves) and sent by [retryPushUnsubscribe].
      */
     private fun sendPushUnsubscribe() {
         if (!state.enabled || state.pushToken == null) return
@@ -435,12 +450,45 @@ internal class HeraldCore(
             put("x-herald-app-key", appKey)
             if (uid != null) state.userToken?.let { put("x-herald-user-token", it) }
         }
-        val request = HttpRequest("POST", "$endpoint/api/v1/sdk/batch", headers, body)
+        try {
+            pendingUnsubscribeFile.writeAtomically(JSONObject().put("body", body).put("headers", JSONObject(headers)).toString())
+        } catch (e: Exception) {
+            HeraldLog.error("Could not persist the push unsubscribe", e)
+        }
+        retryPushUnsubscribe()
+    }
+
+    private var unsubscribeInFlight = false
+
+    /**
+     * Sends the stored push unsubscribe off the SDK thread, if there is one: when it is made, at launch and on flush
+     * ticks, until Herald accepts it (2xx) or refuses it for good (a 4xx but 429).
+     */
+    fun retryPushUnsubscribe() {
+        if (unsubscribeInFlight || !pendingUnsubscribeFile.exists()) return // every flush checks: a stat, not a read
+        val text = runCatching { pendingUnsubscribeFile.readText() }.getOrNull() ?: return
+        val request = runCatching {
+            val saved = JSONObject(text)
+            val headers = saved.getJSONObject("headers").let { h -> h.keys().asSequence().associateWith { h.getString(it) } }
+            HttpRequest("POST", "$endpoint/api/v1/sdk/batch", headers, saved.getString("body"))
+        }.getOrNull()
+        if (request == null) {
+            pendingUnsubscribeFile.delete() // unreadable: it can never be sent
+            return
+        }
+        unsubscribeInFlight = true
         background {
-            try {
-                transport.execute(request)
+            val status = try {
+                transport.execute(request).status
             } catch (e: Exception) {
-                HeraldLog.info("Push unsubscribe not sent (${e.javaClass.simpleName})")
+                HeraldLog.info("Push unsubscribe not sent (${e.javaClass.simpleName}); will retry")
+                null
+            }
+            runOnSdkThread {
+                unsubscribeInFlight = false
+                val settled = status != null && status in 200..499 && status != 429
+                // Only this request: a newer unsubscribe written meanwhile still goes out.
+                if (settled && runCatching { pendingUnsubscribeFile.readText() }.getOrNull() == text) pendingUnsubscribeFile.delete()
             }
         }
     }
@@ -476,13 +524,15 @@ internal class HeraldCore(
         state.sessionIndex = 0
         state.lastSessionId = null
         state.consent = null
-        state.attributionStatus = null
+        state.attributionStatus = ATTRIBUTION_GAVE_UP // a later setEnabled(true) is not a new install
         state.attributionFirstAttemptAt = 0
         state.attributionUserId = null
         state.attributionResent = false
+        state.attributionConsentSent = false
         state.adTrackingConsent = false
         state.enabled = false
         state.delete()
+        geofencesFile.delete()
         failures = 0
         nextAttemptAt = 0
         usersAwaitingToken.clear()
@@ -643,6 +693,7 @@ internal class HeraldCore(
     // region delivery
 
     fun flush() {
+        retryPushUnsubscribe()
         if (flushing || !state.enabled || !remoteCollects || appKeyRejected) return
         if (clock() < nextAttemptAt) return
         val expired = queue.dropOlderThan(clock() - options.maxQueuedEventAgeDays * 86_400_000)
@@ -876,74 +927,92 @@ internal class HeraldCore(
 
     private var attributionInFlight = false
 
+    /** A change to true after the request went out with false sends it once more (see [sendAttribution]). */
     fun setAdTrackingConsent(consent: Boolean) {
         state.adTrackingConsent = consent
         state.save()
+        if (consent) sendAttribution()
     }
 
     /**
-     * With `adivoKey` and `adivoURL`: posts this install's Play install referrer to Adivo once, then once more with
-     * the user id when a user not in the accepted request is identified. No referrer, no request. 2xx settles it, a 4xx
-     * (not 429) gives up, anything else retries at the next launch for 7 days from the first request. Same rules as iOS.
+     * With `adivoKey` and an https `adivoURL`: posts a new install's Play install referrer to Adivo once, then once
+     * more with the user id when a user not in the accepted request is identified, and once more when
+     * [setAdTrackingConsent] turns true after a request went out with false. No referrer, no request. 2xx settles it,
+     * a 4xx (not 429) gives up, anything else retries at the next launch for 7 days from install. The read and the
+     * request run off the SDK thread. Same rules as iOS.
      */
     fun sendAttribution() {
         val key = options.adivoKey?.takeIf { it.isNotEmpty() } ?: return
         val url = options.adivoURL?.takeIf { it.isNotEmpty() }?.trimEnd('/')
             ?: return HeraldLog.warn("adivoKey is set without adivoURL; install attribution is off")
+        // The request carries the Adivo key and the device id: never in cleartext.
+        if (!url.startsWith("https://", ignoreCase = true)) return HeraldLog.warn("adivoURL must be https; install attribution is off")
         if (!state.enabled || !remoteCollects || attributionInFlight) return
         val resend = when (state.attributionStatus) {
             null -> false
-            ATTRIBUTION_SENT -> if (state.attributionResent || state.userId in setOf(null, state.attributionUserId)) return else true
+            ATTRIBUTION_SENT -> {
+                val newUser = !state.attributionResent && state.userId !in setOf(null, state.attributionUserId)
+                val newConsent = state.adTrackingConsent && !state.attributionConsentSent
+                if (newUser || newConsent) true else return
+            }
             else -> return
         }
-        val first = state.attributionFirstAttemptAt
-        if (!resend && first > 0 && clock() - first > ATTRIBUTION_WINDOW_MS) {
+        if (!resend && clock() - state.attributionFirstAttemptAt > ATTRIBUTION_WINDOW_MS) {
             state.attributionStatus = ATTRIBUTION_GAVE_UP
             return state.save()
         }
         attributionInFlight = true
+        val device = deviceId
         background {
             val referrer = try {
                 installReferrer()
             } catch (e: Exception) {
                 null
             }
-            runOnSdkThread { postAttribution(key, url, referrer, resend) }
+            runOnSdkThread { postAttribution(key, url, referrer, device, resend) }
         }
     }
 
-    private fun postAttribution(key: String, url: String, referrer: String?, resend: Boolean) {
-        try {
-            if (!state.enabled) return
-            // No referrer still starts the 7-day window, so a sideloaded install stops asking.
-            if (state.attributionFirstAttemptAt == 0L) state.attributionFirstAttemptAt = clock().also { state.save() }
-            if (referrer == null) return
-            val userId = state.userId
-            val body = JSONObject().put("deviceId", deviceId).putOpt("userId", userId).put("platform", "android")
-                .put("installReferrer", referrer).put("trackingConsent", state.adTrackingConsent)
-                .put("appVersion", contextProvider().appVersion.take(32)).toString() // Adivo caps appVersion at 32
-            val headers = mapOf("Content-Type" to "application/json", "Authorization" to "Bearer $key")
+    /** On the SDK thread, after the referrer read: builds the body from the current state and posts it off the thread. */
+    private fun postAttribution(key: String, url: String, referrer: String?, device: String, resend: Boolean) {
+        // Wiped (or turned off) during the read: nothing goes out, under either device id.
+        if (referrer == null || !state.enabled || state.deviceId != device) {
+            attributionInFlight = false
+            return
+        }
+        val userId = state.userId
+        val consent = state.adTrackingConsent
+        val body = JSONObject().put("deviceId", device).putOpt("userId", userId).put("platform", "android")
+            .put("installReferrer", referrer).put("trackingConsent", consent)
+            .put("appVersion", contextProvider().appVersion.take(32)).toString() // Adivo caps appVersion at 32
+        val request = HttpRequest("POST", "$url/v1/attribution", mapOf("Content-Type" to "application/json", "Authorization" to "Bearer $key"), body)
+        background {
             val status = try {
-                transport.execute(HttpRequest("POST", "$url/v1/attribution", headers, body)).status
+                transport.execute(request).status
             } catch (e: Exception) {
                 HeraldLog.info("Install attribution not sent (${e.javaClass.simpleName}); will retry next launch")
                 null
             }
-            if (!state.enabled) return // wiped while in flight: don't mark the fresh install as sent
-            val settled = status != null && status in 200..499 && status != 429
-            if (settled && status !in 200..299) HeraldLog.warn("Adivo refused the install attribution ($status); not retrying")
-            if (settled && resend) {
-                state.attributionResent = true
-            } else if (settled) {
-                state.attributionStatus = if (status in 200..299) ATTRIBUTION_SENT else ATTRIBUTION_GAVE_UP
-                state.attributionUserId = userId
-            }
-            state.save()
-        } finally {
-            attributionInFlight = false
+            runOnSdkThread { attributionAnswered(status, device, userId, consent, resend) }
         }
-        // Identified while the first request was in flight: the re-send goes now.
-        if (!resend && state.attributionStatus == ATTRIBUTION_SENT) sendAttribution()
+    }
+
+    private fun attributionAnswered(status: Int?, device: String, userId: String?, consent: Boolean, resend: Boolean) {
+        attributionInFlight = false
+        if (!state.enabled || state.deviceId != device) return // wiped meanwhile: don't mark the new install as sent
+        val settled = status != null && status in 200..499 && status != 429
+        if (!settled) return
+        if (status !in 200..299) HeraldLog.warn("Adivo refused the install attribution ($status); not retrying")
+        if (!resend) {
+            state.attributionStatus = if (status in 200..299) ATTRIBUTION_SENT else ATTRIBUTION_GAVE_UP
+            state.attributionUserId = userId
+        } else if (userId != null && userId != state.attributionUserId) {
+            state.attributionResent = true
+        }
+        if (consent) state.attributionConsentSent = true
+        state.save()
+        // Identified, or consent given, while this request was in flight: the re-send goes now.
+        sendAttribution()
     }
 
     // endregion
@@ -967,11 +1036,13 @@ internal class HeraldCore(
     }
 
     /**
-     * GET (no [change]) or PUT one change on `/api/v1/sdk/preferences` for the current user; the response body.
-     * Throws [HeraldPreferencesException] (no user, or a non-2xx answer) or an IOException.
+     * GET (no [change]) or PUT one change on `/api/v1/sdk/preferences` for the current user, off the SDK thread.
+     * [done] gets the response body, or a [HeraldPreferencesException]: NotConfigured while the SDK is off,
+     * NotIdentified, Http for a non-2xx answer, Network when the request didn't complete.
      */
-    fun preferences(change: HeraldPreferences.OptOut?, enabled: Boolean = false): String {
-        val uid = state.userId ?: throw HeraldPreferencesException.NotIdentified()
+    fun preferences(change: HeraldPreferences.OptOut?, enabled: Boolean = false, done: (Result<String>) -> Unit) {
+        if (!state.enabled) return done(Result.failure(HeraldPreferencesException.NotConfigured()))
+        val uid = state.userId ?: return done(Result.failure(HeraldPreferencesException.NotIdentified()))
         val headers = buildMap {
             put("x-herald-app-key", appKey)
             state.userToken?.let { put("x-herald-user-token", it) }
@@ -984,9 +1055,15 @@ internal class HeraldCore(
             val body = JSONObject().put("userId", uid).put("preferences", JSONArray().put(item))
             HttpRequest("PUT", "$endpoint/api/v1/sdk/preferences", headers, body.toString())
         }
-        val response = transport.execute(request)
-        if (response.status !in 200..299) throw HeraldPreferencesException.Http(response.status)
-        return response.body
+        background {
+            val result = try {
+                val response = transport.execute(request)
+                if (response.status in 200..299) Result.success(response.body) else Result.failure(HeraldPreferencesException.Http(response.status))
+            } catch (e: Exception) {
+                Result.failure(HeraldPreferencesException.Network(e))
+            }
+            done(result)
+        }
     }
 
     /**

@@ -5,7 +5,7 @@ The Herald Android SDK connects an Android app to [Herald](https://runherald.com
 ## Requirements
 
 - Android 8.0 (API level 26) or later
-- Android Gradle Plugin 8 and compileSdk 35; the SDK is built with Kotlin 2.0.21 and Java 17 bytecode
+- Android Gradle Plugin 8, compileSdk 35 and Kotlin 2.1 or later; the SDK is built with Android Gradle Plugin 9.5.3, Kotlin 2.2.21 and Java 17 bytecode
 - Jetpack Compose for `herald-ui`, and a Firebase project for `herald-fcm`
 
 ## Install

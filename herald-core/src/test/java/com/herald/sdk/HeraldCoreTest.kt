@@ -225,6 +225,47 @@ class HeraldCoreTest {
     }
 
     @Test
+    fun aLostPushUnsubscribeIsRetriedAfterWipeUntilHeraldAnswers() {
+        // SDK audit 2026-12-14 AND-2: a one-shot unsubscribe lost offline left the device subscribed for good.
+        core.setPushToken("fcm-token")
+        core.flush()
+        val unsubscribes = { h.transport.batches.count { it.getJSONArray("events").getJSONObject(0).optString("state") == "unsubscribed" } }
+        h.transport.batchResponse = { throw IOException("offline") }
+        core.wipeData()
+        assertEquals(1, unsubscribes())
+        h.transport.batchResponse = status(503)
+        val nextLaunch = h.newCore()
+        nextLaunch.retryPushUnsubscribe()
+        assertEquals(2, unsubscribes())
+        h.transport.batchResponse = status(200)
+        nextLaunch.flush() // a flush tick retries even while the SDK is off
+        assertEquals(3, unsubscribes())
+        nextLaunch.retryPushUnsubscribe()
+        h.newCore().retryPushUnsubscribe()
+        assertEquals("accepted: never sent again", 3, unsubscribes())
+    }
+
+    @Test
+    fun aRefusedPushUnsubscribeIsDroppedAndReEnablingCancelsAPendingOne() {
+        core.setPushToken("fcm-token")
+        core.flush()
+        val unsubscribes = { h.transport.batches.count { it.getJSONArray("events").getJSONObject(0).optString("state") == "unsubscribed" } }
+        h.transport.batchResponse = status(400)
+        core.setEnabled(false)
+        h.transport.batchResponse = status(200)
+        core.retryPushUnsubscribe()
+        assertEquals("a 4xx is final", 1, unsubscribes())
+
+        core.setEnabled(true)
+        h.transport.batchResponse = { throw IOException("offline") }
+        core.setEnabled(false)
+        core.setEnabled(true) // its re-subscribe would be undone by the late unsubscribe
+        h.transport.batchResponse = status(200)
+        core.retryPushUnsubscribe()
+        assertEquals(2, unsubscribes())
+    }
+
+    @Test
     fun dropsASingleOversizeEventLocallyWithoutSending() {
         core.track("big", mapOf("blob" to "x".repeat(520 * 1024)))
         core.flush()

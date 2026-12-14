@@ -36,6 +36,7 @@ import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.herald.sdk.ButtonActionType
 import com.herald.sdk.Herald
+import com.herald.sdk.HeraldModuleApi
 import com.herald.sdk.InAppButton
 import com.herald.sdk.InAppMessage
 import com.herald.sdk.InAppMessageCallbacks
@@ -252,6 +253,7 @@ class HeraldInAppPresenter @JvmOverloads constructor(
         }
 
         /** Removes the overlay without reporting anything. Safe to call more than once. */
+        @OptIn(HeraldModuleApi::class)
         fun tearDown() {
             if (removed) return
             removed = true
@@ -261,6 +263,8 @@ class HeraldInAppPresenter @JvmOverloads constructor(
             decor.removeView(root)
             attached -= this
             if (current === this) current = null
+            // present() refused the next message while this one animated out: offer it now the screen is free.
+            if (attached.isEmpty()) Herald.showPending()
         }
     }
 }

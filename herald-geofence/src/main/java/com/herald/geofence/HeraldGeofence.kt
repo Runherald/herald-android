@@ -212,8 +212,12 @@ internal object GeofenceMonitor {
     }
 }
 
-/** Receives Play Services geofence transitions. Declared in this module's manifest. */
+/**
+ * Receives Play Services geofence transitions. Declared in this module's manifest. The work runs off the main thread,
+ * and the broadcast stays open (goAsync) until the event is on disk, so a process started just for it isn't killed first.
+ */
 class GeofenceReceiver : BroadcastReceiver() {
+    @OptIn(HeraldModuleApi::class)
     override fun onReceive(context: Context, intent: Intent) {
         val event = GeofencingEvent.fromIntent(intent) ?: return
         if (event.hasError()) {
@@ -225,6 +229,22 @@ class GeofenceReceiver : BroadcastReceiver() {
             Geofence.GEOFENCE_TRANSITION_EXIT -> "\$geofence_exit"
             else -> return
         }
-        event.triggeringGeofences?.forEach { GeofenceMonitor.crossed(context, it.requestId, name) }
+        val ids = event.triggeringGeofences?.map { it.requestId } ?: return
+        val pending = goAsync()
+        thread(name = "herald-geofence") {
+            try {
+                ids.forEach { GeofenceMonitor.crossed(context, it, name) }
+                Herald.awaitCalls(PERSIST_WAIT_MS)
+            } catch (e: Exception) {
+                Log.e("HeraldGeofence", "Geofence crossing failed", e)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private companion object {
+        /** A broadcast gets about 10 s; the wait for the SDK to store the event stops before that. */
+        const val PERSIST_WAIT_MS = 8_000L
     }
 }

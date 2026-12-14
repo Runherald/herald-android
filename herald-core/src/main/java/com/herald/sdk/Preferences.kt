@@ -1,5 +1,6 @@
 package com.herald.sdk
 
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -27,7 +28,14 @@ data class HeraldPreferences(
         optOuts.none { (it.category == category || it.category == "*") && (it.channel == channel || it.channel == "*") }
 
     internal companion object {
-        fun parse(body: String): HeraldPreferences {
+        /** Throws [HeraldPreferencesException.Invalid] for a body it can't read. */
+        fun parse(body: String): HeraldPreferences = try {
+            read(body)
+        } catch (e: JSONException) {
+            throw HeraldPreferencesException.Invalid(e)
+        }
+
+        private fun read(body: String): HeraldPreferences {
             val data = JSONObject(body).getJSONObject("data")
             val categories = data.getJSONArray("categories")
             val channels = data.getJSONArray("channels")
@@ -48,8 +56,8 @@ data class HeraldPreferences(
 }
 
 /** Why [Herald.getPreferences] or [Herald.setPreference] failed. */
-sealed class HeraldPreferencesException(message: String) : Exception(message) {
-    /** [Herald.configure] hasn't run, or too many calls are waiting. */
+sealed class HeraldPreferencesException(message: String, cause: Throwable? = null) : Exception(message, cause) {
+    /** [Herald.configure] hasn't run or failed, too many calls are waiting, or the app turned the SDK off. */
     class NotConfigured : HeraldPreferencesException("Herald is not configured")
 
     /** No user. Call identify and setUserToken first; the app must use identity verification. */
@@ -57,4 +65,10 @@ sealed class HeraldPreferencesException(message: String) : Exception(message) {
 
     /** Herald answered with this HTTP status (400: unknown category or channel; 401: missing or wrong user token, or identity verification is off). */
     class Http(val status: Int) : HeraldPreferencesException("Herald answered HTTP $status")
+
+    /** The request didn't complete: no connection or a timeout. [cause] has the details. */
+    class Network(cause: Throwable) : HeraldPreferencesException("Network error: ${cause.javaClass.simpleName}", cause)
+
+    /** Herald's answer couldn't be read. */
+    class Invalid(cause: Throwable) : HeraldPreferencesException("Unreadable preferences answer", cause)
 }

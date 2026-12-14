@@ -2,7 +2,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -21,12 +20,12 @@ fun localProperty(key: String, fallback: String) = localProperties.getProperty(k
 
 android {
     namespace = "com.herald.sample"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.herald.sample"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 3
         versionName = "0.4.0"
         buildConfigField("String", "HERALD_ENDPOINT", "\"${localProperty("herald.endpoint", "https://herald.example.com")}\"")

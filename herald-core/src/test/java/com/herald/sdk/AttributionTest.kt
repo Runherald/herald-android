@@ -142,5 +142,90 @@ class AttributionTest {
         assertTrue(h.transport.attributions.isEmpty())
     }
 
+    @Test
+    fun onlyNewInstallsAreAttributed() {
+        // SDK audit 2026-12-14 AND-5: an app upgrading to this SDK must not report old installs as new.
+        java.io.File(h.dir, "herald_state.json").writeText("""{"deviceId":"d-old"}""")
+        core().sendAttribution()
+        core().sendAttribution()
+        assertTrue(h.transport.attributions.isEmpty())
+    }
+
+    @Test
+    fun aNewInstallTurnedOffAtFirstLaunchIsStillAttributedLater() {
+        // A consent screen that calls setEnabled(false) at first launch must not make the install look pre-feature.
+        core().setEnabled(false)
+        val second = core()
+        second.setEnabled(true)
+        second.sendAttribution()
+        assertEquals(1, h.transport.attributions.size)
+    }
+
+    @Test
+    fun aWipeDuringTheReferrerReadSendsNothing() {
+        val queued = mutableListOf<() -> Unit>()
+        val c = h.newCore(background = { queued += it }, installReferrer = { referrer })
+        c.sendAttribution()
+        c.wipeData()
+        c.setEnabled(true) // a new device id
+        while (queued.isNotEmpty()) queued.removeAt(0)()
+        assertTrue(h.transport.attributions.isEmpty())
+    }
+
+    @Test
+    fun wipeDataMarksAttributionDone() {
+        val c = core(referrer = null)
+        c.sendAttribution()
+        c.wipeData()
+        c.setEnabled(true)
+        c.sendAttribution()
+        core().sendAttribution() // next launch, with a referrer
+        assertTrue(h.transport.attributions.isEmpty())
+    }
+
+    @Test
+    fun consentGivenAfterTheRequestIsSentOnceMore() {
+        // SDK audit 2026-12-14 AND-5: consent shown after configure never reached Adivo.
+        val c = core()
+        c.sendAttribution()
+        c.setAdTrackingConsent(true)
+        assertEquals(2, h.transport.attributions.size)
+        assertEquals(false, body(0).getBoolean("trackingConsent"))
+        assertEquals(true, body(1).getBoolean("trackingConsent"))
+        c.setAdTrackingConsent(false)
+        c.setAdTrackingConsent(true)
+        core().sendAttribution() // next launch
+        assertEquals("at most once", 2, h.transport.attributions.size)
+    }
+
+    @Test
+    fun consentAlreadySentIsNotResent() {
+        val c = core()
+        c.setAdTrackingConsent(true)
+        c.sendAttribution()
+        c.setAdTrackingConsent(true)
+        assertEquals(1, h.transport.attributions.size)
+    }
+
+    @Test
+    fun cleartextAdivoUrlIsRefused() {
+        // SDK audit 2026-12-14 SEC-10: the request carries the Adivo key and the device id.
+        val plain = CoreHarness(options = configured.copy(adivoURL = "http://adivo.test"))
+        plain.newCore(installReferrer = { referrer }).sendAttribution()
+        assertTrue(plain.transport.attributions.isEmpty())
+    }
+
+    @Test
+    fun theRequestRunsOffTheSdkThread() {
+        // SDK audit 2026-12-14 AND-3: a slow network blocked every other call behind the attribution request.
+        val queued = mutableListOf<() -> Unit>()
+        val c = h.newCore(background = { queued += it }, installReferrer = { referrer })
+        c.sendAttribution()
+        c.track("next", emptyMap()) // runs while the request waits
+        assertTrue(h.transport.attributions.isEmpty())
+        while (queued.isNotEmpty()) queued.removeAt(0)()
+        assertEquals(1, h.transport.attributions.size)
+    }
+
     private fun JSONObject.toMap(): Map<String, Any?> = keys().asSequence().associateWith { get(it) }
 }

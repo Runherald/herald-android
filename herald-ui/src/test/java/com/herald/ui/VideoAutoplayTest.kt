@@ -17,6 +17,15 @@ class VideoAutoplayTest {
     }
 
     @Test
+    fun onlyHttpsAndAppResourceVideosPlay() {
+        // SDK audit 2026-12-14 AND-10: the same schemes as images.
+        assertTrue(VideoAutoplay.playable("https://cdn.example.com/a.mp4"))
+        assertTrue(VideoAutoplay.playable("android.resource://com.lumen.app/raw/intro"))
+        listOf("http://cdn.example.com/a.mp4", "file:///sdcard/a.mp4", "content://media/external/video/1", "rtsp://x/a")
+            .forEach { assertFalse(it, VideoAutoplay.playable(it)) }
+    }
+
+    @Test
     fun aFailedVideoNeverAutoplaysAgain() {
         assertTrue(VideoAutoplay.shouldPlay(1f, autoplay = true, reducedMotion = false, failed = false))
         assertFalse("stays on the poster", VideoAutoplay.shouldPlay(1f, autoplay = true, reducedMotion = false, failed = true))

@@ -1,6 +1,5 @@
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -27,7 +26,7 @@ kotlin {
 
 dependencies {
     api(project(":herald-core"))
-    api("com.google.firebase:firebase-messaging:24.0.3")
+    api("com.google.firebase:firebase-messaging:26.0.3")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

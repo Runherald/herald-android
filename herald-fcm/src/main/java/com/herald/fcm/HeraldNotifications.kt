@@ -24,6 +24,8 @@ import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Timer
+import kotlin.concurrent.timerTask
 import kotlin.math.roundToInt
 
 /** One action button on a Herald notification. */
@@ -277,7 +279,8 @@ object HeraldNotifications {
         val seen = context.getSharedPreferences(LIVE_UPDATE_PREFS, Context.MODE_PRIVATE)
         if (update.isStale(seen.getLong(update.campaignId, -1L).takeIf { it >= 0 })) return
         if (update.action == "end" || (endsAt != null && endsAt <= now)) {
-            seen.edit().putLong(update.campaignId, Long.MAX_VALUE).apply()
+            // The end's time, not "forever": a newer start of the same campaign (a re-run) shows again.
+            seen.edit().putLong(update.campaignId, update.seq ?: now).apply()
             manager.cancel(LIVE_UPDATE_TAG, id)
             return
         }
@@ -310,12 +313,16 @@ object HeraldNotifications {
         update.seq?.let { seen.edit().putLong(update.campaignId, it).apply() }
     }
 
-    /** Per campaign, the `seq` of the last Live Update shown (Long.MAX_VALUE once it ended). */
+    /** Per campaign, the `seq` of the last Live Update shown or of its end. */
     private const val LIVE_UPDATE_PREFS = "herald_live_updates"
 
-    /** A tap opens the campaign's deep link in the app, as the iPhone widget does, else the app. */
+    /**
+     * A tap opens the campaign's deep link in the app, as the iPhone widget does, else the app (also when no activity
+     * of the app handles the link).
+     */
     private fun liveUpdateIntent(context: Context, update: LiveUpdate, id: Int): PendingIntent? {
         val intent = update.deeplink?.let { Intent(Intent.ACTION_VIEW, Uri.parse(it)).setPackage(context.packageName) }
+            ?.takeIf { it.resolveActivity(context.packageManager) != null }
             ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?: return null
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -372,11 +379,12 @@ object HeraldNotifications {
         } catch (e: Exception) {
             return null
         }
+        // Each read has its own timeout, so only cutting the connection bounds the whole download.
+        val deadline = Timer(true).apply { schedule(timerTask { connection.disconnect() }, IMAGE_DEADLINE_MS) }
         return try {
             connection.connectTimeout = IMAGE_TIMEOUT_MS
             connection.readTimeout = IMAGE_TIMEOUT_MS
             if (connection.responseCode !in 200..299) return null
-            val deadline = System.currentTimeMillis() + IMAGE_DEADLINE_MS
             val out = ByteArrayOutputStream()
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
@@ -384,7 +392,7 @@ object HeraldNotifications {
                     val n = input.read(buffer)
                     if (n < 0) break
                     out.write(buffer, 0, n)
-                    if (out.size() > IMAGE_MAX_BYTES || System.currentTimeMillis() > deadline) return null
+                    if (out.size() > IMAGE_MAX_BYTES) return null
                 }
             }
             val bytes = out.toByteArray()
@@ -400,6 +408,7 @@ object HeraldNotifications {
             Log.w("Herald", "Notification image too large to decode")
             null
         } finally {
+            deadline.cancel()
             connection.disconnect()
         }
     }

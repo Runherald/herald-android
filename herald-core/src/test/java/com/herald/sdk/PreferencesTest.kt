@@ -5,21 +5,23 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 
 class PreferencesTest {
     private val h = CoreHarness()
     private val core = h.newCore()
 
+    /** The core answers through a callback; the harness runs the request inline. */
+    private fun call(change: HeraldPreferences.OptOut? = null, enabled: Boolean = false): Result<String> {
+        var result: Result<String>? = null
+        core.preferences(change, enabled) { result = it }
+        return result!!
+    }
+
     @Test
     fun needsAUser() {
-        try {
-            core.preferences(null)
-            fail("expected NotIdentified")
-        } catch (e: HeraldPreferencesException.NotIdentified) {
-            // expected
-        }
+        assertTrue(call().exceptionOrNull() is HeraldPreferencesException.NotIdentified)
     }
 
     @Test
@@ -28,7 +30,7 @@ class PreferencesTest {
         h.transport.messagesResponse = { HttpResponse(200, emptyMap(), body) }
         core.identify("u_1", emptyMap())
 
-        val prefs = HeraldPreferences.parse(core.preferences(null))
+        val prefs = HeraldPreferences.parse(call().getOrThrow())
         assertEquals(listOf(HeraldPreferences.Category("promotions", "Deals", null)), prefs.categories)
         assertEquals(listOf("push", "email"), prefs.channels)
         assertFalse(prefs.isEnabled("promotions", "push"))
@@ -38,7 +40,7 @@ class PreferencesTest {
         assertEquals("https://herald.test/api/v1/sdk/preferences?userId=u_1", get.url)
         assertEquals("pk_test", get.headers["x-herald-app-key"])
 
-        core.preferences(HeraldPreferences.OptOut("promotions", "push"), enabled = true)
+        call(HeraldPreferences.OptOut("promotions", "push"), enabled = true).getOrThrow()
         val put = h.transport.requests.last()
         assertEquals("PUT", put.method)
         val sent = JSONObject(put.body!!)
@@ -47,11 +49,32 @@ class PreferencesTest {
         assertEquals(listOf("promotions", "push", true), listOf(item.getString("category"), item.getString("channel"), item.getBoolean("enabled")))
 
         h.transport.messagesResponse = { HttpResponse(400, emptyMap(), """{"error":"Unknown channel: fax"}""") }
-        try {
-            core.preferences(HeraldPreferences.OptOut("promotions", "fax"), enabled = false)
-            fail("expected Http(400)")
-        } catch (e: HeraldPreferencesException.Http) {
-            assertEquals(400, e.status)
+        assertEquals(400, (call(HeraldPreferences.OptOut("promotions", "fax")).exceptionOrNull() as HeraldPreferencesException.Http).status)
+    }
+
+    @Test
+    fun errorsAreOnlyPreferencesExceptions() {
+        // SDK audit 2026-12-14 AND-4: offline and malformed answers escaped the documented exception type.
+        core.identify("u_1", emptyMap())
+        h.transport.messagesResponse = { throw IOException("offline") }
+        val offline = call().exceptionOrNull()
+        assertTrue(offline is HeraldPreferencesException.Network)
+        assertTrue(offline!!.cause is IOException)
+        core.setEnabled(false)
+        val before = h.transport.requests.size
+        assertTrue(call().exceptionOrNull() is HeraldPreferencesException.NotConfigured)
+        assertEquals("nothing is sent while the SDK is off", before, h.transport.requests.size)
+    }
+
+    @Test
+    fun aMalformedAnswerIsInvalid() {
+        listOf("<html>", "{}", """{"data":{"categories":[{"key":"k"}],"channels":[],"optOuts":[]}}""").forEach { body ->
+            try {
+                HeraldPreferences.parse(body)
+                throw AssertionError("expected Invalid for $body")
+            } catch (e: HeraldPreferencesException.Invalid) {
+                // expected
+            }
         }
     }
 }

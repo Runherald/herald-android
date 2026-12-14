@@ -75,12 +75,14 @@ internal class StateStore(private val file: File) {
     var consent: JSONObject? = null
     /** Install attribution to Adivo: `sent` or `gave_up` once settled; null while it may still be sent. */
     var attributionStatus: String? = null
-    /** The first attribution request (ms); after 7 days without a 2xx it gives up. 0: none yet. */
+    /** When this install first launched with the SDK (ms); attribution gives up 7 days later without a 2xx. */
     var attributionFirstAttemptAt: Long = 0
     /** The user id the accepted attribution carried; null when it carried none. */
     var attributionUserId: String? = null
     /** The one re-send with a user id is settled (accepted or refused). */
     var attributionResent = false
+    /** A settled attribution request carried `trackingConsent: true`, so consent is never re-sent. */
+    var attributionConsentSent = false
     /** The app's `setAdTrackingConsent`; false until the app says otherwise. */
     var adTrackingConsent = false
 
@@ -119,6 +121,7 @@ internal class StateStore(private val file: File) {
             .put("attributionFirstAttemptAt", attributionFirstAttemptAt)
             .putOpt("attributionUserId", attributionUserId)
             .put("attributionResent", attributionResent)
+            .put("attributionConsentSent", attributionConsentSent)
             .put("adTrackingConsent", adTrackingConsent)
         try {
             file.writeAtomically(json.toString())
@@ -208,6 +211,7 @@ internal class StateStore(private val file: File) {
             attributionFirstAttemptAt = json.num("attributionFirstAttemptAt")?.toLong() ?: 0
             attributionUserId = json.str("attributionUserId")
             attributionResent = json.optBoolean("attributionResent", false)
+            attributionConsentSent = json.optBoolean("attributionConsentSent", false)
             adTrackingConsent = json.optBoolean("adTrackingConsent", false)
             json.arr("dismissedCardIds")?.let { a -> (0 until a.length()).forEach { i -> (a.opt(i) as? String)?.let(dismissedCardIds::add) } }
             json.arr("undeliveredIds")?.let { a -> (0 until a.length()).forEach { i -> (a.opt(i) as? String)?.let(undeliveredIds::add) } }

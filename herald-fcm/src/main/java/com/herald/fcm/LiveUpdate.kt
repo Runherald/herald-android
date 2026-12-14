@@ -16,7 +16,7 @@ internal data class LiveUpdate(
     /** When the server wrote this content (epoch ms); FCM may deliver updates out of order. */
     val seq: Long? = null,
 ) {
-    /** A start or update older than the last one shown (or after the end, stored as Long.MAX_VALUE) is dropped. */
+    /** A start or update older than the last one shown, or than the campaign's end, is dropped. */
     fun isStale(lastShown: Long?): Boolean = action != "end" && seq != null && lastShown != null && seq < lastShown
 
     companion object {

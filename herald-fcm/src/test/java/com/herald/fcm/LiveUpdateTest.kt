@@ -43,8 +43,10 @@ class LiveUpdateTest {
         assertFalse(update.isStale(null))
         assertFalse(update.isStale(200))
         assertTrue(update.isStale(300))
-        // After the end (stored as Long.MAX_VALUE), a late start or update never comes back.
-        assertTrue(LiveUpdate.fromData(start + ("seq" to "100"))!!.isStale(Long.MAX_VALUE))
+        // After the end (stored as its seq), a late start or update stays away, but a newer start (a re-run) shows.
+        // SDK audit 2026-12-14 AND-7: the end used to be stored as Long.MAX_VALUE, blocking re-runs forever.
+        assertTrue(LiveUpdate.fromData(start + ("seq" to "100"))!!.isStale(150))
+        assertFalse(LiveUpdate.fromData(start + ("seq" to "200"))!!.isStale(150))
         val end = LiveUpdate.fromData(mapOf("herald_type" to "live_update", "action" to "end", "campaign_id" to "c1", "seq" to "1"))!!
         assertFalse(end.isStale(300))
         // A message without seq (never sent by the server) is shown.

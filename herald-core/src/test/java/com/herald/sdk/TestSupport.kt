@@ -105,3 +105,19 @@ internal class CoreHarness(
         installReferrer = installReferrer,
     )
 }
+
+/**
+ * Deep JSON equality. AGP 9 compiles unit tests against android.jar's org.json, which lacks the real library's
+ * `similar` (the real library still runs the tests).
+ */
+fun JSONObject.similar(other: Any?): Boolean {
+    if (other !is JSONObject || length() != other.length()) return false
+    return keys().asSequence().all { key -> other.has(key) && jsonEqual(get(key), other.get(key)) }
+}
+
+private fun jsonEqual(a: Any?, b: Any?): Boolean = when (a) {
+    is JSONObject -> a.similar(b)
+    is org.json.JSONArray -> b is org.json.JSONArray && a.length() == b.length() && (0 until a.length()).all { jsonEqual(a.get(it), b.get(it)) }
+    is Number -> b is Number && a.toDouble() == b.toDouble()
+    else -> a == b
+}
