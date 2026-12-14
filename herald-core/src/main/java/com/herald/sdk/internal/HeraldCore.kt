@@ -163,10 +163,11 @@ internal class HeraldCore(
     init {
         onRemoteConfigVersion(remote?.version)
         val freshInstall = state.deviceId == null && state.enabled
-        // Install attribution is for new installs: older state (and a wiped install) is marked settled without sending.
+        // Install attribution is for new installs of an app with adivoKey: older state, a wiped install and an install
+        // from before the app set adivoKey are marked settled without sending. Same rule as iOS.
         if (freshInstall) {
-            state.attributionFirstAttemptAt = clock()
-        } else if (state.attributionStatus == null && state.attributionFirstAttemptAt == 0L) {
+            state.attributionStatus = if (options.adivoKey.isNullOrEmpty()) ATTRIBUTION_GAVE_UP else ATTRIBUTION_PENDING
+        } else if (state.attributionStatus == null) {
             state.attributionStatus = ATTRIBUTION_GAVE_UP
         }
         ensureDeviceId()
@@ -410,7 +411,9 @@ internal class HeraldCore(
         state.messagesBody?.let(MessageParser::parse)?.let(::apply)
         if (foreground) onForeground(lifecycle = false) // start the session now, as iOS does
         if (!wasEnabled) {
-            pendingUnsubscribeFile.delete() // an unsubscribe still unsent would undo the re-subscribe
+            // This device's unsent unsubscribe would undo the re-subscribe; an old device's (before wipeData) still goes out.
+            val pendingDevice = runCatching { JSONObject(pendingUnsubscribeFile.readText()).optString("deviceId") }.getOrNull()
+            if (pendingDevice == state.deviceId) pendingUnsubscribeFile.delete()
             restorePushIfAuthorized()
         }
     }
@@ -451,7 +454,7 @@ internal class HeraldCore(
             if (uid != null) state.userToken?.let { put("x-herald-user-token", it) }
         }
         try {
-            pendingUnsubscribeFile.writeAtomically(JSONObject().put("body", body).put("headers", JSONObject(headers)).toString())
+            pendingUnsubscribeFile.writeAtomically(JSONObject().put("deviceId", state.deviceId).put("body", body).put("headers", JSONObject(headers)).toString())
         } catch (e: Exception) {
             HeraldLog.error("Could not persist the push unsubscribe", e)
         }
@@ -487,8 +490,10 @@ internal class HeraldCore(
             runOnSdkThread {
                 unsubscribeInFlight = false
                 val settled = status != null && status in 200..499 && status != 429
-                // Only this request: a newer unsubscribe written meanwhile still goes out.
-                if (settled && runCatching { pendingUnsubscribeFile.readText() }.getOrNull() == text) pendingUnsubscribeFile.delete()
+                // Only this request: a newer unsubscribe written meanwhile goes out now.
+                val current = runCatching { pendingUnsubscribeFile.readText() }.getOrNull()
+                if (current != null && current != text) retryPushUnsubscribe()
+                else if (settled && current == text) pendingUnsubscribeFile.delete()
             }
         }
     }
@@ -938,7 +943,7 @@ internal class HeraldCore(
      * With `adivoKey` and an https `adivoURL`: posts a new install's Play install referrer to Adivo once, then once
      * more with the user id when a user not in the accepted request is identified, and once more when
      * [setAdTrackingConsent] turns true after a request went out with false. No referrer, no request. 2xx settles it,
-     * a 4xx (not 429) gives up, anything else retries at the next launch for 7 days from install. The read and the
+     * a 4xx (not 429) gives up, anything else retries at the next launch for 7 days from the first attempt. The read and the
      * request run off the SDK thread. Same rules as iOS.
      */
     fun sendAttribution() {
@@ -949,7 +954,7 @@ internal class HeraldCore(
         if (!url.startsWith("https://", ignoreCase = true)) return HeraldLog.warn("adivoURL must be https; install attribution is off")
         if (!state.enabled || !remoteCollects || attributionInFlight) return
         val resend = when (state.attributionStatus) {
-            null -> false
+            ATTRIBUTION_PENDING -> false
             ATTRIBUTION_SENT -> {
                 val newUser = !state.attributionResent && state.userId !in setOf(null, state.attributionUserId)
                 val newConsent = state.adTrackingConsent && !state.attributionConsentSent
@@ -957,7 +962,10 @@ internal class HeraldCore(
             }
             else -> return
         }
-        if (!resend && clock() - state.attributionFirstAttemptAt > ATTRIBUTION_WINDOW_MS) {
+        if (!resend && state.attributionFirstAttemptAt == 0L) {
+            state.attributionFirstAttemptAt = clock() // no referrer still starts the 7-day window
+            state.save()
+        } else if (!resend && clock() - state.attributionFirstAttemptAt > ATTRIBUTION_WINDOW_MS) {
             state.attributionStatus = ATTRIBUTION_GAVE_UP
             return state.save()
         }
@@ -1455,6 +1463,7 @@ internal class HeraldCore(
         const val BANNER_SYNC_INTERVAL_MS = 30 * 60_000L
         const val CONFIG_FETCH_INTERVAL_MS = 3_600_000L
         val DELIVERY_TYPES = setOf("push_token", "subscription")
+        const val ATTRIBUTION_PENDING = "pending"
         const val ATTRIBUTION_SENT = "sent"
         const val ATTRIBUTION_GAVE_UP = "gave_up"
         const val ATTRIBUTION_WINDOW_MS = 7 * 86_400_000L

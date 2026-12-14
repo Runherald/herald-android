@@ -66,12 +66,12 @@ internal data class GeofenceList(val enabled: Boolean, val geofences: List<Geofe
  */
 internal class GeofenceCache(private val file: File) {
     /** The stored record for [appKey]; a record for another key counts as none. */
-    @Synchronized
-    fun read(appKey: String): JSONObject = runCatching { JSONObject(file.readText()) }.getOrNull()
-        ?.takeIf { it.optString("appKey") == appKey } ?: JSONObject().put("appKey", appKey)
+    fun read(appKey: String): JSONObject = synchronized(LOCK) {
+        runCatching { JSONObject(file.readText()) }.getOrNull()
+            ?.takeIf { it.optString("appKey") == appKey } ?: JSONObject().put("appKey", appKey)
+    }
 
-    @Synchronized
-    fun update(appKey: String, change: (JSONObject) -> Unit) {
+    fun update(appKey: String, change: (JSONObject) -> Unit) = synchronized(LOCK) {
         val json = read(appKey).also(change)
         runCatching {
             file.parentFile?.mkdirs()
@@ -79,12 +79,14 @@ internal class GeofenceCache(private val file: File) {
         }.onFailure { Log.e("HeraldGeofence", "Could not save the geofence cache", it) }
     }
 
-    @Synchronized
-    fun delete() {
+    fun delete() = synchronized(LOCK) {
         file.delete()
     }
 
     companion object {
+        /** Process-wide: [of] makes a new instance per call, and each broadcast runs on its own thread. */
+        val LOCK = Any()
+
         fun of(context: Context) = GeofenceCache(File(context.noBackupFilesDir, "herald/herald_geofences.json"))
     }
 }
@@ -197,15 +199,19 @@ internal object GeofenceMonitor {
         if (!Herald.isEnabled(context)) return forget(context)
         val appKey = Herald.moduleConfig?.appKey ?: return
         val cache = GeofenceCache.of(context)
-        val stored = cache.read(appKey)
-        val list = GeofenceList.parse(stored.optString("body"))?.takeIf { it.enabled } ?: return
         val id = requestId.removePrefix(PREFIX)
-        val key = "$id:$event"
-        val times = stored.optJSONObject("lastEvents") ?: JSONObject()
-        val last = times.keys().asSequence().associateWith { times.getLong(it) }
-        if (!GeofenceRateLimit.allows(key, now, last)) return
-        val kept = last.filterValues { now - it < GeofenceRateLimit.INTERVAL_MS } + (key to now)
-        cache.update(appKey) { it.put("lastEvents", JSONObject(kept)) }
+        // Check and record under one lock, so two broadcasts at once can't both pass the rate limit or drop a time.
+        val list = synchronized(GeofenceCache.LOCK) {
+            val stored = cache.read(appKey)
+            val list = GeofenceList.parse(stored.optString("body"))?.takeIf { it.enabled } ?: return
+            val key = "$id:$event"
+            val times = stored.optJSONObject("lastEvents") ?: JSONObject()
+            val last = times.keys().asSequence().associateWith { times.getLong(it) }
+            if (!GeofenceRateLimit.allows(key, now, last)) return
+            val kept = last.filterValues { now - it < GeofenceRateLimit.INTERVAL_MS } + (key to now)
+            cache.update(appKey) { it.put("lastEvents", JSONObject(kept)) }
+            list
+        }
         val name = list.geofences.firstOrNull { it.id == id }?.name ?: ""
         Herald.track(event, mapOf("geofence_id" to id, "geofence_name" to name))
         Herald.flush()

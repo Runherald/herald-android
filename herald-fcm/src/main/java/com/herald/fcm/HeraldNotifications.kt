@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -317,16 +316,14 @@ object HeraldNotifications {
     private const val LIVE_UPDATE_PREFS = "herald_live_updates"
 
     /**
-     * A tap opens the campaign's deep link in the app, as the iPhone widget does, else the app (also when no activity
-     * of the app handles the link).
+     * A tap opens the app like a push tap: `Herald.handleNotificationIntent` logs the open and opens the campaign's
+     * deep link through the shared link rule and `deepLinkHandler`.
      */
     private fun liveUpdateIntent(context: Context, update: LiveUpdate, id: Int): PendingIntent? {
-        val intent = update.deeplink?.let { Intent(Intent.ACTION_VIEW, Uri.parse(it)).setPackage(context.packageName) }
-            ?.takeIf { it.resolveActivity(context.packageManager) != null }
-            ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
-            ?: return null
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        update.tapPayload().putInto(launch, context)
+        return PendingIntent.getActivity(context, id, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     private fun openIntent(

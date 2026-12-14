@@ -266,6 +266,49 @@ class HeraldCoreTest {
     }
 
     @Test
+    fun anOldDevicesUnsubscribeSurvivesWipeAndReEnableOffline() {
+        // PR #380 review M1: wipeData() then setEnabled(true) deleted the old device's unsent unsubscribe.
+        val queued = mutableListOf<() -> Unit>()
+        val drain = { while (queued.isNotEmpty()) queued.removeAt(0)() }
+        val c = h.newCore(background = { queued += it })
+        c.setPushToken("fcm-token")
+        c.flush()
+        drain()
+        val oldDevice = c.deviceId
+        val unsubscribes = { h.transport.batches.filter { it.getJSONArray("events").getJSONObject(0).optString("state") == "unsubscribed" } }
+        h.transport.batchResponse = { throw IOException("offline") }
+        c.wipeData() // the unsubscribe is now in flight
+        c.setEnabled(true) // a new device id
+        drain()
+        assertNotEquals(oldDevice, c.deviceId)
+        h.transport.batchResponse = status(200)
+        c.retryPushUnsubscribe()
+        drain()
+        assertEquals(2, unsubscribes().size)
+        assertEquals(oldDevice, unsubscribes().last().getString("deviceId"))
+        c.retryPushUnsubscribe()
+        drain()
+        assertEquals("accepted: never sent again", 2, unsubscribes().size)
+    }
+
+    @Test
+    fun aNewerUnsubscribeWrittenInFlightIsSentRightAfter() {
+        // PR #380 review S7: off, on, off within one request waited for the next launch or foreground tick.
+        val queued = mutableListOf<() -> Unit>()
+        val c = h.newCore(background = { queued += it })
+        c.setPushToken("fcm-token")
+        c.flush()
+        while (queued.isNotEmpty()) queued.removeAt(0)()
+        c.setEnabled(false) // first unsubscribe in flight
+        c.setEnabled(true)
+        c.setEnabled(false) // a newer one, written while the first is in flight
+        while (queued.isNotEmpty()) queued.removeAt(0)()
+        val unsubscribes = h.transport.batches.count { it.getJSONArray("events").getJSONObject(0).optString("state") == "unsubscribed" }
+        assertEquals(2, unsubscribes)
+        assertFalse(java.io.File(h.dir, "herald_push_unsubscribe.json").exists())
+    }
+
+    @Test
     fun dropsASingleOversizeEventLocallyWithoutSending() {
         core.track("big", mapOf("blob" to "x".repeat(520 * 1024)))
         core.flush()

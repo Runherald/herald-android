@@ -21,6 +21,18 @@ class HeraldGeofenceTest {
     }
 
     @Test
+    fun cacheInstancesShareOneLock() {
+        // PR #380 review S2: each broadcast thread made its own cache, so concurrent updates dropped times.
+        val file = File(Files.createTempDirectory("geo").toFile(), "herald/herald_geofences.json")
+        val threads = (0 until 4).map { t ->
+            Thread { repeat(50) { i -> GeofenceCache(file).update("pk_a") { it.put("k$t-$i", 1) } } }
+        }
+        threads.forEach(Thread::start)
+        threads.forEach(Thread::join)
+        assertEquals(201, GeofenceCache(file).read("pk_a").length()) // 200 keys + appKey
+    }
+
+    @Test
     fun theCacheIsKeptPerAppKeyAndDeletedOnForget() {
         val file = File(Files.createTempDirectory("geo").toFile(), "herald/herald_geofences.json")
         val cache = GeofenceCache(file)

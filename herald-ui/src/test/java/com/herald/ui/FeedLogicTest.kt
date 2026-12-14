@@ -67,6 +67,10 @@ class FeedLogicTest {
         // SDK audit 2026-12-14 AND-9: an iframe would get the herald JS bridge.
         assertTrue(withoutFrames("<p>Hi</p>").startsWith("<meta http-equiv=\"Content-Security-Policy\" content=\"frame-src 'none'; child-src 'none'\">"))
         assertTrue(withoutFrames("<p>Hi</p>").endsWith("<p>Hi</p>"))
+        // PR #380 review S1: a meta before the doctype put full-document messages in quirks mode.
+        val page = withoutFrames("<!DOCTYPE html>\n<html><head></head><body>Hi</body></html>")
+        assertTrue(page.startsWith("<!DOCTYPE html><meta http-equiv=\"Content-Security-Policy\""))
+        assertTrue(page.endsWith("\n<html><head></head><body>Hi</body></html>"))
     }
 
     @Test

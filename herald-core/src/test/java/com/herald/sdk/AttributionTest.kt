@@ -162,6 +162,27 @@ class AttributionTest {
     }
 
     @Test
+    fun theSevenDayWindowStartsAtTheFirstAttempt() {
+        // PR #380 review S4: same rule as iOS; an install off for its first week is still attributed when turned on.
+        core().setEnabled(false)
+        h.clock.advance(10 * 86_400_000L)
+        val later = core()
+        later.setEnabled(true)
+        later.sendAttribution()
+        assertEquals(1, h.transport.attributions.size)
+    }
+
+    @Test
+    fun anInstallFromBeforeTheAppSetAdivoKeyNeverSends() {
+        CoreHarness().let { plain ->
+            plain.newCore() // first launch without adivoKey
+            java.io.File(plain.dir, "herald_state.json").copyTo(java.io.File(h.dir, "herald_state.json"))
+        }
+        core().sendAttribution()
+        assertTrue(h.transport.attributions.isEmpty())
+    }
+
+    @Test
     fun aWipeDuringTheReferrerReadSendsNothing() {
         val queued = mutableListOf<() -> Unit>()
         val c = h.newCore(background = { queued += it }, installReferrer = { referrer })

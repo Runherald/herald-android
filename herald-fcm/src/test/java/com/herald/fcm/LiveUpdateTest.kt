@@ -28,6 +28,15 @@ class LiveUpdateTest {
     }
 
     @Test
+    fun aTapCarriesTheSameExtrasAsAPushTap() {
+        // PR #380 review S5: a Live Update tap skipped the link rule, deepLinkHandler and the open.
+        val payload = LiveUpdate.fromData(start)!!.tapPayload()
+        assertEquals("c1", payload.messageId)
+        assertNull(payload.decisionId)
+        assertEquals("app://plan", payload.deeplink)
+    }
+
+    @Test
     fun countdownAndEndCarryOnlyWhatTheyNeed() {
         val countdown = LiveUpdate.fromData(start - "progress")!!
         assertNull(countdown.progress)

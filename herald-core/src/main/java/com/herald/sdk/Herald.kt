@@ -92,8 +92,10 @@ object Herald {
 
     /**
      * Opens Herald deep links: push taps, card clicks and in-app button and body clicks. Return true when the app
-     * handled the link; when null or returning false, the SDK opens it with ACTION_VIEW. Called on the thread that
-     * opens the link, the main thread for taps and clicks.
+     * handled the link; when null or returning false, the SDK opens a link with a scheme with ACTION_VIEW. Links with
+     * a blocked scheme (`file:`, `content:`, `javascript:`, `data:`, `about:`, `blob:`, `intent:`) never reach it;
+     * a link without a scheme (`/plans/1`) reaches only this handler. Called on the thread that opens the link, the
+     * main thread for taps and clicks.
      */
     @Volatile
     var deepLinkHandler: ((String) -> Boolean)? = null
@@ -162,7 +164,12 @@ object Herald {
                     newScope.launch {
                         val deviceContext = AndroidDeviceContext(app)
                         val dir = StateStore.storageDir(app)
-                        TapToken.get(dir) // read here, so a notification tap never reads the file on the main thread
+                        // Read here, so a notification tap never reads the file on the main thread; a failure only affects taps.
+                        try {
+                            TapToken.get(dir)
+                        } catch (e: Exception) {
+                            HeraldLog.error("Could not read the notification tap token", e)
+                        }
                         core = HeraldCore(
                             dir = dir,
                             appKey = appKey,
@@ -459,10 +466,12 @@ object Herald {
     /**
      * Call from the activity that receives notification taps (`onCreate` and `onNewIntent`).
      * Logs the open, evaluates `push_open` in-app triggers and opens the deep link.
-     * Returns true when the intent came from a Herald notification: one herald-fcm drew (it carries this install's
-     * tap token, which herald-fcm and [HeraldPushPayload.putInto] add), or one the system drew from an FCM
-     * notification message while the app was in the background (it carries FCM's `google.message_id`).
-     * Any other intent with Herald's extras is ignored.
+     * Returns true for an intent with Herald's message extras that also carries either this install's tap token
+     * (herald-fcm and [HeraldPushPayload.putInto] add it) or a non-empty `google.message_id` extra (the system adds it
+     * when it draws an FCM notification message while the app is in the background). Any other intent with Herald's
+     * extras is ignored. The `google.message_id` path can be forged: another app on the device can send your exported
+     * launcher activity such an intent, which logs a fake open and routes its link through [deepLinkHandler]. The
+     * blocked schemes are still refused.
      */
     @JvmStatic
     fun handleNotificationIntent(intent: Intent?): Boolean = try {
@@ -478,7 +487,6 @@ object Herald {
             true
         } else {
             intent?.removeExtra(HeraldPushPayload.KEY_TAP_TOKEN)
-            intent?.removeExtra(FCM_MESSAGE_ID)
             // Remove the extras so a re-delivered intent (rotation, recreation) is not counted twice.
             intent?.removeExtra(HeraldPushPayload.KEY_DECISION_ID)
             intent?.removeExtra(HeraldPushPayload.KEY_MESSAGE_ID)

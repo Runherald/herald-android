@@ -1,5 +1,7 @@
 package com.herald.fcm
 
+import com.herald.sdk.push.HeraldPushPayload
+
 /**
  * A Live Update: a Herald Live Activity campaign on Android, sent as an FCM data message
  * (`herald_type` = `live_update`). [action] is start, update or end; times are epoch milliseconds.
@@ -16,6 +18,9 @@ internal data class LiveUpdate(
     /** When the server wrote this content (epoch ms); FCM may deliver updates out of order. */
     val seq: Long? = null,
 ) {
+    /** A tap's extras. No decision id: the open is logged against the campaign without crediting a send. */
+    fun tapPayload() = HeraldPushPayload(null, campaignId, deeplink, title, body, null)
+
     /** A start or update older than the last one shown, or than the campaign's end, is dropped. */
     fun isStale(lastShown: Long?): Boolean = action != "end" && seq != null && lastShown != null && seq < lastShown
 

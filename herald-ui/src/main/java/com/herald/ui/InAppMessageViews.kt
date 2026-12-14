@@ -390,8 +390,14 @@ private val DESTROYED = Any()
 internal fun isUserNavigation(isMainFrame: Boolean, hasGesture: Boolean) = isMainFrame && hasGesture
 
 /** Blocks every iframe: `addJavascriptInterface` would hand the `herald` bridge to third-party frames too. */
-internal fun withoutFrames(html: String) =
-    "<meta http-equiv=\"Content-Security-Policy\" content=\"frame-src 'none'; child-src 'none'\">$html"
+internal fun withoutFrames(html: String): String {
+    val meta = "<meta http-equiv=\"Content-Security-Policy\" content=\"frame-src 'none'; child-src 'none'\">"
+    // After a leading doctype: anything before it would switch the page to quirks mode.
+    val end = LEADING_DOCTYPE.find(html)?.range?.last?.plus(1) ?: 0
+    return html.substring(0, end) + meta + html.substring(end)
+}
+
+private val LEADING_DOCTYPE = Regex("^\\s*<!doctype[^>]*>", RegexOption.IGNORE_CASE)
 
 /** The `herald` object the HTML message's JavaScript sees. Calls arrive on a WebView thread. */
 private class HtmlBridge(private val view: WebView, private val actions: InAppMessageActions) {
