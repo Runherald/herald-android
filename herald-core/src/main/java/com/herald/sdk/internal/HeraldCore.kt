@@ -163,11 +163,11 @@ internal class HeraldCore(
     init {
         onRemoteConfigVersion(remote?.version)
         val freshInstall = state.deviceId == null && state.enabled
-        // Install attribution is for new installs of an app with adivoKey: older state, a wiped install and an install
-        // from before the app set adivoKey are marked settled without sending. Same rule as iOS.
+        // Install attribution is for new installs: a new install starts its 7-day window now (even while off), so older
+        // state (and a wiped install) without it is marked settled without sending. Same rule as iOS.
         if (freshInstall) {
-            state.attributionStatus = if (options.adivoKey.isNullOrEmpty()) ATTRIBUTION_GAVE_UP else ATTRIBUTION_PENDING
-        } else if (state.attributionStatus == null) {
+            state.attributionFirstAttemptAt = clock()
+        } else if (state.attributionStatus == null && state.attributionFirstAttemptAt == 0L) {
             state.attributionStatus = ATTRIBUTION_GAVE_UP
         }
         ensureDeviceId()
@@ -415,6 +415,7 @@ internal class HeraldCore(
             val pendingDevice = runCatching { JSONObject(pendingUnsubscribeFile.readText()).optString("deviceId") }.getOrNull()
             if (pendingDevice == state.deviceId) pendingUnsubscribeFile.delete()
             restorePushIfAuthorized()
+            sendAttribution() // a new install that was off at launch (consent not given yet), as on iOS
         }
     }
 
@@ -943,7 +944,7 @@ internal class HeraldCore(
      * With `adivoKey` and an https `adivoURL`: posts a new install's Play install referrer to Adivo once, then once
      * more with the user id when a user not in the accepted request is identified, and once more when
      * [setAdTrackingConsent] turns true after a request went out with false. No referrer, no request. 2xx settles it,
-     * a 4xx (not 429) gives up, anything else retries at the next launch for 7 days from the first attempt. The read and the
+     * a 4xx (not 429) gives up, anything else retries at the next launch for 7 days from install. The read and the
      * request run off the SDK thread. Same rules as iOS.
      */
     fun sendAttribution() {
@@ -954,7 +955,7 @@ internal class HeraldCore(
         if (!url.startsWith("https://", ignoreCase = true)) return HeraldLog.warn("adivoURL must be https; install attribution is off")
         if (!state.enabled || !remoteCollects || attributionInFlight) return
         val resend = when (state.attributionStatus) {
-            ATTRIBUTION_PENDING -> false
+            null -> false
             ATTRIBUTION_SENT -> {
                 val newUser = !state.attributionResent && state.userId !in setOf(null, state.attributionUserId)
                 val newConsent = state.adTrackingConsent && !state.attributionConsentSent
@@ -962,10 +963,7 @@ internal class HeraldCore(
             }
             else -> return
         }
-        if (!resend && state.attributionFirstAttemptAt == 0L) {
-            state.attributionFirstAttemptAt = clock() // no referrer still starts the 7-day window
-            state.save()
-        } else if (!resend && clock() - state.attributionFirstAttemptAt > ATTRIBUTION_WINDOW_MS) {
+        if (!resend && clock() - state.attributionFirstAttemptAt > ATTRIBUTION_WINDOW_MS) {
             state.attributionStatus = ATTRIBUTION_GAVE_UP
             return state.save()
         }
@@ -1463,7 +1461,6 @@ internal class HeraldCore(
         const val BANNER_SYNC_INTERVAL_MS = 30 * 60_000L
         const val CONFIG_FETCH_INTERVAL_MS = 3_600_000L
         val DELIVERY_TYPES = setOf("push_token", "subscription")
-        const val ATTRIBUTION_PENDING = "pending"
         const val ATTRIBUTION_SENT = "sent"
         const val ATTRIBUTION_GAVE_UP = "gave_up"
         const val ATTRIBUTION_WINDOW_MS = 7 * 86_400_000L

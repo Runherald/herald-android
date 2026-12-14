@@ -162,24 +162,17 @@ class AttributionTest {
     }
 
     @Test
-    fun theSevenDayWindowStartsAtTheFirstAttempt() {
-        // PR #380 review S4: same rule as iOS; an install off for its first week is still attributed when turned on.
+    fun theSevenDayWindowCountsFromInstallAndReEnablingRetries() {
+        // PR #380 review S4: same rule as iOS (#379). setEnabled(true) sends without waiting for the next launch.
         core().setEnabled(false)
-        h.clock.advance(10 * 86_400_000L)
-        val later = core()
-        later.setEnabled(true)
-        later.sendAttribution()
+        h.clock.advance(3 * 86_400_000L)
+        core().setEnabled(true)
         assertEquals(1, h.transport.attributions.size)
-    }
-
-    @Test
-    fun anInstallFromBeforeTheAppSetAdivoKeyNeverSends() {
-        CoreHarness().let { plain ->
-            plain.newCore() // first launch without adivoKey
-            java.io.File(plain.dir, "herald_state.json").copyTo(java.io.File(h.dir, "herald_state.json"))
-        }
-        core().sendAttribution()
-        assertTrue(h.transport.attributions.isEmpty())
+        val late = CoreHarness(options = configured)
+        late.newCore(installReferrer = { referrer }).setEnabled(false)
+        late.clock.advance(8 * 86_400_000L)
+        late.newCore(installReferrer = { referrer }).setEnabled(true)
+        assertTrue(late.transport.attributions.isEmpty())
     }
 
     @Test

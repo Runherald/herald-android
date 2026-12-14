@@ -73,9 +73,9 @@ internal class StateStore(private val file: File) {
     var inBackground = false
     /** The app's `setConsent` record (`basis`, `documentId`, `documentVersion`, `recordedAt`), sent in each batch's context. */
     var consent: JSONObject? = null
-    /** Install attribution to Adivo: `pending` while a new install may still send it, `sent` or `gave_up` once settled. */
+    /** Install attribution to Adivo: `sent` or `gave_up` once settled; null while it may still be sent. */
     var attributionStatus: String? = null
-    /** When attribution was first attempted (ms); it gives up 7 days later without a 2xx. */
+    /** When this install first launched with the SDK (ms); attribution gives up 7 days later without a 2xx. */
     var attributionFirstAttemptAt: Long = 0
     /** The user id the accepted attribution carried; null when it carried none. */
     var attributionUserId: String? = null
