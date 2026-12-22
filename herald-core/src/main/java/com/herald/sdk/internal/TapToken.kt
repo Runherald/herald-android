@@ -40,3 +40,19 @@ internal object TapToken {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 }
+
+/** The last push taps handled, kept across process death. */
+internal object HandledTaps {
+    private const val FILE_NAME = "handled_taps"
+    private const val KEEP = 20
+
+    /** True the first time [tap] is seen, which records it. */
+    @Synchronized
+    fun isNew(dir: File, tap: String): Boolean {
+        val file = File(dir, FILE_NAME)
+        val seen = file.takeIf { it.isFile }?.readLines().orEmpty()
+        if (tap in seen) return false
+        file.writeAtomically((seen + tap).takeLast(KEEP).joinToString("\n"))
+        return true
+    }
+}

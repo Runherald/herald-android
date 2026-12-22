@@ -745,7 +745,8 @@ internal class HeraldCore(
             background {
                 val response = try {
                     transport.execute(request)
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    // An Error too (out of memory): uncaught, `flushing` would stay on and nothing would send again.
                     HeraldLog.info("Batch send failed (${e.javaClass.simpleName}); will retry")
                     null
                 }
@@ -765,7 +766,9 @@ internal class HeraldCore(
             scheduleRetry(null)
             return false
         }
-        when (response.status) {
+        // Only Herald's own answer takes events off the queue, not a Wi-Fi sign-in page's 200.
+        val foreign = response.status in 200..299 && !Backoff.isHeraldAnswer(response.body)
+        when (if (foreign) 0 else response.status) {
             in 200..299 -> {
                 // A signed-in batch accepted without a token: verification is off, so identified syncs resume.
                 if (batchUser != null && token == null && state.userTokenRequired) {
@@ -784,12 +787,7 @@ internal class HeraldCore(
                 HeraldLog.debug("Sent ${batch.size} events")
                 Backoff.rejectedEvents(response.body).forEach { HeraldLog.debug("Herald rejected event $it") }
             }
-            408, 429, in 500..599 -> {
-                HeraldLog.info("Batch send got ${response.status}; will retry")
-                scheduleRetry(Backoff.retryAfterSeconds(response, clock()))
-                return false
-            }
-            else -> if (response.status == 401 && isAppKeyRejection(response.body)) {
+            400, 401, 413, 422 -> if (response.status == 401 && isAppKeyRejection(response.body)) {
                 // Retrying cannot help, but dropping would lose the events to a configuration mistake.
                 HeraldLog.error("Herald rejected the app key: check the publishable key in configure")
                 appKeyRejected = true
@@ -805,10 +803,16 @@ internal class HeraldCore(
                 failures = 0
                 nextAttemptAt = 0
             } else {
-                // 400/401/413 and other client errors never succeed on retry.
+                // Herald refused the batch itself: it never succeeds on retry.
                 HeraldLog.error("Herald rejected a batch (${response.status}): ${response.body.take(300)}. Dropping ${batch.size} events.")
                 // The server records `dropped` only from accepted batches: keep it for the next one (as on iOS).
                 queue.remove(batch, 0)
+            }
+            // Everything else (408, 429, 5xx, a proxy's 403 or 404) can pass: keep the events.
+            else -> {
+                HeraldLog.info("Batch send got ${response.status}; will retry")
+                scheduleRetry(Backoff.retryAfterSeconds(response, clock()))
+                return false
             }
         }
         return true

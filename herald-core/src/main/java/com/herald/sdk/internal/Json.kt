@@ -58,8 +58,6 @@ internal fun File.writeAtomically(text: String) {
     parentFile?.mkdirs()
     val tmp = File(parentFile, "$name.tmp")
     tmp.writeText(text)
-    if (!tmp.renameTo(this)) {
-        delete()
-        check(tmp.renameTo(this)) { "rename failed for $name" }
-    }
+    // Renaming replaces the old file; when it fails, the old one stays.
+    check(tmp.renameTo(this)) { "rename failed for $name" }
 }

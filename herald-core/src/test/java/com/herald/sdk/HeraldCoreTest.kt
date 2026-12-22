@@ -15,7 +15,7 @@ class HeraldCoreTest {
     private val h = CoreHarness()
     private val core = h.newCore()
 
-    private fun status(code: Int, headers: Map<String, String> = emptyMap()) = { HttpResponse(code, headers, """{"error":"x"}""") }
+    private fun status(code: Int, headers: Map<String, String> = emptyMap()) = { HttpResponse(code, headers, if (code == 200) """{"data":{}}""" else """{"error":"x"}""") }
 
     @Test
     fun successRemovesSentEvents() {
@@ -44,12 +44,27 @@ class HeraldCoreTest {
 
     @Test
     fun dropsBatchOn400_401_413() {
-        for (code in listOf(400, 401, 413)) {
+        for (code in listOf(400, 401, 413, 422)) {
             h.transport.batchResponse = status(code)
             core.track("a", emptyMap())
             core.flush()
             assertEquals("status $code", 0, core.queue.size)
             assertEquals(0L, core.nextAttemptAt)
+        }
+    }
+
+    // Audit 2026-12-22: a Wi-Fi sign-in page (200 with HTML) or a proxy's 403 emptied the queue.
+    @Test
+    fun keepsTheBatchWhenTheAnswerIsNotHeralds() {
+        for (answer in listOf(HttpResponse(200, emptyMap(), "<html>Sign in</html>"), HttpResponse(204, emptyMap(), ""), HttpResponse(403, emptyMap(), "x"), HttpResponse(404, emptyMap(), "x"))) {
+            val h = CoreHarness()
+            val core = h.newCore()
+            h.transport.batchResponse = { answer }
+            core.track("a", emptyMap())
+            val queued = core.queue.size
+            core.flush()
+            assertEquals("status ${answer.status}", queued, core.queue.size)
+            assertTrue(core.nextAttemptAt > 0)
         }
     }
 

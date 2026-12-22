@@ -33,6 +33,9 @@ internal object Backoff {
         return body?.takeIf { it >= 0 }?.let { min(ceil(it).toLong(), MAX_RETRY_AFTER_SECONDS) }
     }
 
+    /** Whether a 2xx body is Herald's (`{"data":{…}}`). */
+    fun isHeraldAnswer(body: String): Boolean = runCatching { org.json.JSONObject(body).obj("data") }.getOrNull() != null
+
     /** The `rejected` entries of an accepted batch's response, as log lines. The server kept the rest of the batch,
      *  and a rejected event is never retried. */
     fun rejectedEvents(body: String): List<String> {

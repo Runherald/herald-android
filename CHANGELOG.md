@@ -2,6 +2,15 @@
 
 Releases follow the policy on [Versioning and support](https://heraldsdk.com/docs/operations/versioning-and-support). iOS and Android share version numbers.
 
+## Unreleased
+
+### Fixed
+
+- Events are no longer lost to an answer that isn't Herald's: a Wi-Fi sign-in page (a 200 with HTML) or a proxy's 403 or 404 keeps the batch and retries. Only a 400, 401, 413 or 422 drops it.
+- A push's link no longer opens again when Android restores the app after closing it in the background.
+- A geofence with a value Google Play services refuses is skipped instead of crashing the app.
+- A failed file save keeps the previous file, and running out of memory during a send no longer stops later sends.
+
 ## 0.8.0
 
 ### Added

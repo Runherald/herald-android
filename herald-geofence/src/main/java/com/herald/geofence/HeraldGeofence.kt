@@ -174,10 +174,13 @@ internal object GeofenceMonitor {
                 Log.i(TAG, "Geofences are turned off remotely")
                 return@addOnCompleteListener
             }
-            val fences = list.geofences.take(LIMIT).map {
-                Geofence.Builder().setRequestId(PREFIX + it.id).setCircularRegion(it.latitude, it.longitude, it.radiusMeters)
-                    .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                    .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT).build()
+            val fences = list.geofences.take(LIMIT).mapNotNull {
+                // Play Services throws on a value it doesn't take: skip that geofence, not the app.
+                runCatching {
+                    Geofence.Builder().setRequestId(PREFIX + it.id).setCircularRegion(it.latitude, it.longitude, it.radiusMeters)
+                        .setExpirationDuration(Geofence.NEVER_EXPIRE)
+                        .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT).build()
+                }.onFailure { e -> Log.w(TAG, "Skipped geofence ${it.id}", e) }.getOrNull()
             }
             if (fences.isEmpty()) return@addOnCompleteListener
             // No initial trigger: being inside one already when it is registered sends nothing, as on iOS.

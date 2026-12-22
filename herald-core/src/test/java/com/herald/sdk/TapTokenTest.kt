@@ -1,5 +1,6 @@
 package com.herald.sdk
 
+import com.herald.sdk.internal.HandledTaps
 import com.herald.sdk.internal.TapToken
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +22,17 @@ class TapTokenTest {
         assertEquals(token, TapToken.get(dir))
         assertEquals(token, File(dir, TapToken.FILE_NAME).readText())
         assertNotEquals(token, TapToken.get(tempDir()))
+    }
+
+    // Audit 2026-12-22: after Android killed the app, the restored screen's intent opened the push's link again.
+    @Test
+    fun aTapIsHandledOnceAndOldOnesAreForgotten() {
+        val dir = tempDir()
+        assertTrue(HandledTaps.isNew(dir, "d1|"))
+        assertFalse(HandledTaps.isNew(dir, "d1|"))
+        assertTrue("another button of the same push", HandledTaps.isNew(dir, "d1|a1"))
+        repeat(20) { assertTrue(HandledTaps.isNew(dir, "x$it|")) }
+        assertTrue(HandledTaps.isNew(dir, "d1|"))
     }
 
     @Test

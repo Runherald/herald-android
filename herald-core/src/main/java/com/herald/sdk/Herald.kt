@@ -15,6 +15,7 @@ import android.os.Looper
 import com.herald.sdk.internal.AndroidDeviceContext
 import com.herald.sdk.internal.ExperienceVariant
 import com.herald.sdk.internal.ForegroundTracker
+import com.herald.sdk.internal.HandledTaps
 import com.herald.sdk.internal.HeraldCore
 import com.herald.sdk.internal.HeraldLog
 import com.herald.sdk.internal.HttpUrlConnectionTransport
@@ -495,8 +496,13 @@ object Herald {
             intent?.removeExtra(HeraldPushPayload.KEY_ACTION_ID)
             cancelNotification(intent)
             val messageId = payload.messageId ?: payload.decisionId ?: return false
-            submit { it.onPushOpened(messageId, payload.decisionId, actionId) }
-            payload.deeplink?.let { openUrl(it, "push") }
+            // Not new when Android killed the app and restored its screen: the original intent is back, extras and all.
+            val restored = payload.decisionId != null &&
+                appContext?.let { HandledTaps.isNew(tapTokenDir(it), "${payload.decisionId}|${actionId.orEmpty()}") } == false
+            if (!restored) {
+                submit { it.onPushOpened(messageId, payload.decisionId, actionId) }
+                payload.deeplink?.let { openUrl(it, "push") }
+            }
             true
         }
     } catch (e: Exception) {
