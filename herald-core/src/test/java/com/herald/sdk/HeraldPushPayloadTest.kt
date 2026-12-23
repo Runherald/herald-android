@@ -14,4 +14,12 @@ class HeraldPushPayloadTest {
         assertEquals("https://x/y.png", p.imageUrl)
         assertNull(HeraldPushPayload.fromData(mapOf("deeplink" to "other://")))
     }
+
+    // Audit 2026-12-22: an empty message id was logged as the id, so the server refused the open.
+    @Test
+    fun anEmptyIdIsNoId() {
+        assertEquals(null, HeraldPushPayload.fromData(mapOf("nexus_decision_id" to "dec_9", "herald_message_id" to ""))!!.messageId)
+        assertEquals(null, HeraldPushPayload.fromData(mapOf("nexus_decision_id" to "", "herald_message_id" to "m1"))!!.decisionId)
+        assertNull(HeraldPushPayload.fromData(mapOf("nexus_decision_id" to "", "herald_message_id" to "")))
+    }
 }

@@ -153,6 +153,10 @@ interface InAppMessageCallbacks {
 
     /** The message left the screen, for any reason. Must be called exactly once. */
     fun onDismiss()
+
+    /** For Herald's own presenter: in place of [onDismiss] when the message couldn't be drawn, so no dismissal is logged. */
+    @HeraldModuleApi
+    fun onFailed() = onDismiss()
 }
 
 /**

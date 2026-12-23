@@ -43,6 +43,17 @@ class InAppDisplayTest {
         assertNull(core.engine.onScreen)
     }
 
+    // Audit 2026-12-22: an HTML message whose page couldn't be drawn counted as dismissed by the person.
+    @Test
+    fun aMessageThatCouldNotBeDrawnFreesTheScreenWithoutADismissal() {
+        core.track("workout_completed", mapOf("minutes" to 32))
+        val message = shown.single()
+        core.onInAppImpression(message)
+        core.onInAppDismiss(message, byPerson = false)
+        assertEquals(listOf("impression"), interactions().filter { it.getString("messageId") == "msg_2" }.map { it.getString("action") })
+        assertNull(core.engine.onScreen)
+    }
+
     @Test
     fun videoInteractionsCarryMessageKindAndDecision() {
         core.track("workout_completed", mapOf("minutes" to 32))

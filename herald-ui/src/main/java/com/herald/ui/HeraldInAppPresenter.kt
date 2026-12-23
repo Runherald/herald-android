@@ -242,13 +242,18 @@ class HeraldInAppPresenter @JvmOverloads constructor(
 
         override fun videoCompleted() = callbacks.onVideoComplete()
 
-        override fun dismiss() {
+        override fun dismiss() = takeDown(callbacks::onDismiss)
+
+        @OptIn(HeraldModuleApi::class)
+        override fun failed() = takeDown(callbacks::onFailed)
+
+        private fun takeDown(report: () -> Unit) {
             if (dismissed) return
             dismissed = true
             back.remove()
             // The screen is free for the next message while this one animates out.
             if (current === this) current = null
-            callbacks.onDismiss()
+            report()
             if (reducedMotion) tearDown() else visible.targetState = false
         }
 

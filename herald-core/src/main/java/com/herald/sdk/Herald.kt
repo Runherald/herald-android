@@ -828,9 +828,14 @@ object Herald {
         override fun onClick(buttonId: String?) = submit { it.onInAppClick(message, buttonId) }
         override fun onVideoPlay() = submit { it.onInAppVideo(message, completed = false) }
         override fun onVideoComplete() = submit { it.onInAppVideo(message, completed = true) }
-        override fun onDismiss() {
+        override fun onDismiss() = closed(byPerson = true)
+
+        @HeraldModuleApi
+        override fun onFailed() = closed(byPerson = false)
+
+        private fun closed(byPerson: Boolean) {
             mainHandler.post { if (presented?.second === message) presented = null }
-            submit { it.onInAppDismiss(message) }
+            submit { it.onInAppDismiss(message, byPerson) }
         }
     }
 

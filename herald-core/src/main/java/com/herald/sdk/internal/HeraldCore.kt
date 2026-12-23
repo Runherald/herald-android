@@ -1415,11 +1415,12 @@ internal class HeraldCore(
         }
     }
 
-    fun onInAppDismiss(message: InAppMessage) {
+    /** [byPerson] is false when the message couldn't be drawn: it leaves the screen and no dismissal is logged. */
+    fun onInAppDismiss(message: InAppMessage, byPerson: Boolean = true) {
         if (engine.onScreen?.id != message.id) return
         engine.markDismissed()
         impressedId = null
-        if (!clickedOnScreen) logInteraction(message.id, "in_app", "dismiss", message.decisionId)
+        if (byPerson && !clickedOnScreen) logInteraction(message.id, "in_app", "dismiss", message.decisionId)
         showPendingIfPossible()
     }
 

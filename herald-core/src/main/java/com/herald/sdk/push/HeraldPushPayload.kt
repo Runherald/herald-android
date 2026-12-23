@@ -60,10 +60,13 @@ data class HeraldPushPayload(
         /** Parses an FCM `RemoteMessage.data` map; null when the message is not from Herald or is a sync push. */
         fun fromData(data: Map<String, String>): HeraldPushPayload? {
             if (isSync(data)) return null
-            if (data[KEY_DECISION_ID] == null && data[KEY_MESSAGE_ID] == null) return null
+            // An empty id is no id, as on iOS.
+            val decisionId = data[KEY_DECISION_ID]?.takeIf { it.isNotEmpty() }
+            val messageId = data[KEY_MESSAGE_ID]?.takeIf { it.isNotEmpty() }
+            if (decisionId == null && messageId == null) return null
             return HeraldPushPayload(
-                decisionId = data[KEY_DECISION_ID],
-                messageId = data[KEY_MESSAGE_ID],
+                decisionId = decisionId,
+                messageId = messageId,
                 deeplink = data[KEY_DEEPLINK],
                 title = data[KEY_TITLE],
                 body = data[KEY_BODY],

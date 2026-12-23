@@ -98,6 +98,10 @@ interface InAppMessageActions {
 
     /** Takes the message down. A dismiss is logged only when nothing was clicked. */
     fun dismiss()
+
+    /** For Herald's own views: takes down a message that couldn't be drawn, without logging a dismiss. */
+    @HeraldModuleApi
+    fun failed() = dismiss()
 }
 
 /** Slideups come from the bottom unless the message says "top". */
@@ -342,7 +346,7 @@ fun HtmlMessageView(message: InAppMessage, actions: InAppMessageActions, theme: 
                     WebView(context)
                 } catch (e: Exception) {
                     Log.w("Herald", "WebView unavailable; HTML message closed", e)
-                    return@AndroidView View(context).also { it.post { actions.dismiss() } }
+                    return@AndroidView View(context).also { it.post { actions.failed() } }
                 }
                 webView.apply {
                     setBackgroundColor(background)
@@ -369,7 +373,7 @@ fun HtmlMessageView(message: InAppMessage, actions: InAppMessageActions, theme: 
                             (view.parent as? ViewGroup)?.removeView(view)
                             view.tag = DESTROYED
                             view.destroy()
-                            view.post { actions.dismiss() }
+                            view.post { actions.failed() }
                             return true
                         }
                     }

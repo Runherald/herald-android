@@ -2,7 +2,7 @@
 
 Releases follow the policy on [Versioning and support](https://heraldsdk.com/docs/operations/versioning-and-support). iOS and Android share version numbers.
 
-## Unreleased
+## 0.8.1
 
 ### Fixed
 
@@ -10,6 +10,8 @@ Releases follow the policy on [Versioning and support](https://heraldsdk.com/doc
 - A push's link no longer opens again when Android restores the app after closing it in the background.
 - A geofence with a value Google Play services refuses is skipped instead of crashing the app.
 - A failed file save keeps the previous file, and running out of memory during a send no longer stops later sends.
+- An HTML in-app message that can't be drawn (WebView missing or updating, or its renderer gone) closes without being logged as dismissed.
+- An empty `nexus_decision_id` or `herald_message_id` in a push counts as no id, so the open is logged under the other one instead of being refused.
 
 ## 0.8.0
 
