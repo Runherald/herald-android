@@ -123,7 +123,7 @@ class ParityTest {
         core.recordPushAuthorization(granted = true)
         assertFalse(queued().any { it.event.getString("type") == "subscription" })
         core.setPushToken("fcm_tok")
-        val events = queued().map { it.event }
+        val events = queued().map { it.event }.filter { it.getString("type") != "session_start" }
         assertEquals(listOf("push_token", "subscription"), events.map { it.getString("type") }.takeLast(2))
         assertEquals("opted_in", events.last().getString("state"))
         // Sent once: a later token does not repeat it.

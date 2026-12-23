@@ -29,7 +29,7 @@ class Fix023Test {
         core.setPushToken("fcm-token") // what herald-fcm's fetch does
         core.flush()
         val last = h.transport.batches.last().getJSONArray("events")
-        val tail = (0 until last.length()).map { last.getJSONObject(it) }.takeLast(2)
+        val tail = (0 until last.length()).map { last.getJSONObject(it) }.filter { it.getString("type") != "session_start" }.takeLast(2)
         assertEquals(listOf("push_token", "subscription"), tail.map { it.getString("type") })
         assertEquals("subscribed", tail.last().getString("state"))
     }

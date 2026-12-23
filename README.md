@@ -28,9 +28,9 @@ Then the modules:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.Runherald.herald-android:herald-core:0.8.1")
-    implementation("com.github.Runherald.herald-android:herald-ui:0.8.1")
-    implementation("com.github.Runherald.herald-android:herald-fcm:0.8.1")
+    implementation("com.github.Runherald.herald-android:herald-core:0.8.2")
+    implementation("com.github.Runherald.herald-android:herald-ui:0.8.2")
+    implementation("com.github.Runherald.herald-android:herald-fcm:0.8.2")
 }
 ```
 

@@ -223,4 +223,57 @@ class LifecycleTest {
         assertEquals(listOf("session_start", "new"), names((0 until a.length()).map { a.getJSONObject(it) }))
         assertEquals("the first session's start, old and its end were over a day old", 3, body.getInt("dropped"))
     }
+
+    /** Audit 2026-12-23: work Android does in the background counted as someone using the app. */
+    @Test
+    fun backgroundEventsStartNoSession() {
+        val h = CoreHarness()
+        val core = h.newCore()
+        core.setPushToken("tok")
+        core.track("\$geofence_enter", mapOf("geofence_id" to "g1"))
+        core.trackExternalPush("m1", ExternalPushCategory.OTHER, null, automatic = true)
+        assertEquals(listOf("push_token", "\$geofence_enter", "\$external_push"), names(events(h, core)))
+        assertEquals("no message sync either", 0, h.transport.gets.size)
+
+        core.track("a", emptyMap())
+        h.clock.advance(29 * 60_000)
+        core.setPushToken("tok2")
+        h.clock.advance(2 * 60_000)
+        core.track("b", emptyMap())
+        val sent = events(h, core)
+        assertEquals("a token doesn't keep a session going", listOf("session_start", "a", "push_token", "session_end", "session_start", "b"), names(sent).drop(3))
+        assertEquals("nor count toward its length", 0, sent.first { it.getString("type") == "session_end" }.getInt("durationSeconds"))
+    }
+
+    /** Audit 2026-12-23: both were dropped, so turning the SDK on used the previous person and an old token. */
+    @Test
+    fun identifyAndPushTokenWhileOffAreKept() {
+        val h = CoreHarness()
+        val core = h.newCore()
+        core.identify("a", emptyMap())
+        core.setPushToken("old")
+        core.setEnabled(false)
+        core.identify("b", emptyMap())
+        core.setPushToken("new")
+        core.setEnabled(true)
+        core.track("after", emptyMap())
+        core.flush()
+        val last = h.transport.batches.last()
+        assertEquals("b", last.getString("userId"))
+        val sent = last.getJSONArray("events").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+        assertEquals("new", sent.last { it.getString("type") == "push_token" }.getString("token"))
+        assertEquals("after", names(sent).last())
+    }
+
+    /** Audit 2026-12-23: the server's purchase limits, checked before queueing as on iOS. */
+    @Test
+    fun purchasesTheServerWouldRefuseAreNotQueued() {
+        val h = CoreHarness()
+        val core = h.newCore()
+        core.trackPurchase("p", 2e9, "USD", 1, emptyMap())
+        core.trackPurchase("p", 1.0, "USD", 20_000, emptyMap())
+        core.trackPurchase("p", 1.0, "\u00c9UR", 1, emptyMap())
+        core.trackPurchase("p", 25_000_000.0, "vnd", 1, emptyMap())
+        assertEquals(listOf("VND"), events(h, core).filter { it.getString("type") == "purchase" }.map { it.getString("currency") })
+    }
 }

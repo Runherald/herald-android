@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.herald.sdk.Herald
+import com.herald.sdk.HeraldModuleApi
 import com.herald.sdk.InAppMessage
 import java.lang.ref.WeakReference
 
@@ -84,6 +85,7 @@ internal object TooltipAnchors {
  * below it when it fits there (or there is more room below), else above. Title, body and one button (Got it when the
  * message has none). Tapping outside the bubble, or back, dismisses.
  */
+@OptIn(HeraldModuleApi::class)
 @Composable
 fun TooltipMessageView(message: InAppMessage, actions: InAppMessageActions, theme: HeraldTheme) {
     val colors = messageColors(message.style, theme)
@@ -100,7 +102,7 @@ fun TooltipMessageView(message: InAppMessage, actions: InAppMessageActions, them
         // Read on every layout: a view that left the screen after the tooltip showed closes it.
         val anchor = TooltipAnchors.bounds(message.content.tooltipAnchor ?: "")
         if (anchor == null) {
-            LaunchedEffect(Unit) { actions.dismiss() }
+            LaunchedEffect(Unit) { actions.failed() } // the person didn't dismiss it
             return@BoxWithConstraints
         }
         with(density) {

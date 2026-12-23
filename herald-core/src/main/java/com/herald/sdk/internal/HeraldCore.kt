@@ -205,7 +205,7 @@ internal class HeraldCore(
     private fun recordLifecycle(name: String, session: Boolean = true, properties: JSONObject.() -> Unit = {}) {
         if (!state.enabled || !options.trackLifecycleEvents) return
         val fields: JSONObject.() -> Unit = { put("name", name).put("properties", JSONObject().apply(properties)) }
-        if (session) enqueue("track", fields) else enqueueRaw("track", clock(), fields)
+        if (session) enqueue("track", fields = fields) else enqueueRaw("track", clock(), fields)
     }
 
     /**
@@ -322,7 +322,6 @@ internal class HeraldCore(
     // region identity
 
     fun identify(userId: String, traits: Map<String, Any?>) {
-        if (!state.enabled) return
         if (userId.isBlank()) return reject("identify", "userId must not be blank")
         Validation.length("userId", userId, 1, Validation.MAX_USER_ID)?.let { return reject("identify", it) }
         Validation.attributes("traits", traits)?.let { return reject("identify", it) }
@@ -332,6 +331,8 @@ internal class HeraldCore(
         if (changed && previous != null) clearUserState()
         state.userId = userId
         state.save()
+        // Stored even while disabled, as the user token is: turned on again, nothing is recorded for the previous user.
+        if (!state.enabled) return
         enqueue("identify") { put("userId", userId).put("traits", traitsJson) }
         if (changed) state.pushToken?.let(::enqueuePushToken)
         // Same session, now identified: fetch this user's messages. A switch starts a session, which syncs.
@@ -552,6 +553,7 @@ internal class HeraldCore(
         name: String,
         properties: Map<String, Any?>,
         schemaVersion: String? = null,
+        session: Boolean = name !in GEOFENCE_EVENTS,
     ) {
         Validation.length("event name", name, 1, Validation.MAX_NAME)?.let { return reject("track", it) }
         Validation.properties("properties", properties)?.let { return reject("track", it) }
@@ -561,7 +563,7 @@ internal class HeraldCore(
         if (schemaVersion != null && version == null) {
             HeraldLog.debug("Ignoring schemaVersion \"$schemaVersion\" on $name: expected a version such as 1-0-0")
         }
-        enqueue("track") { put("name", name).put("properties", props).putOpt("schemaVersion", version) }
+        enqueue("track", session) { put("name", name).put("properties", props).putOpt("schemaVersion", version) }
         trigger(TriggerEvent(TriggerType.EVENT, name, properties))
     }
 
@@ -584,7 +586,7 @@ internal class HeraldCore(
     fun trackExternalPush(messageId: String?, category: ExternalPushCategory, source: String?, automatic: Boolean) {
         if (automatic && !options.trackExternalPushes) return
         val props = ExternalPush.properties(messageId, category, source) ?: return reject("trackExternalPush", ExternalPush.TOO_LONG)
-        track(ExternalPush.EVENT, props)
+        track(ExternalPush.EVENT, props, session = !automatic)
     }
 
     fun screen(name: String, properties: Map<String, Any?>) {
@@ -597,9 +599,10 @@ internal class HeraldCore(
     fun trackPurchase(productId: String, price: Double, currency: String, quantity: Int, properties: Map<String, Any?>) {
         Validation.length("productId", productId, 1, Validation.MAX_NAME)?.let { return reject("trackPurchase", it) }
         val code = currency.uppercase(java.util.Locale.ROOT)
-        if (code.length != 3) return reject("trackPurchase", "currency must be a 3-letter ISO 4217 code")
-        if (quantity < 1) return reject("trackPurchase", "quantity must be at least 1")
-        if (!price.isFinite()) return reject("trackPurchase", "price is not finite")
+        // The server's limits (rust/herald-api domain/sdk.rs), as on iOS.
+        if (!Regex("[A-Z]{3}").matches(code)) return reject("trackPurchase", "currency must be a 3-letter ISO 4217 code")
+        if (quantity !in 1..10_000) return reject("trackPurchase", "quantity must be 1 to 10,000")
+        if (!price.isFinite() || kotlin.math.abs(price) > 1e9) return reject("trackPurchase", "price must be finite and at most 1,000,000,000")
         Validation.properties("properties", properties)?.let { return reject("trackPurchase", it) }
         val props = jsonOrNull(properties, "purchase properties") ?: return
         enqueue("purchase") {
@@ -641,9 +644,9 @@ internal class HeraldCore(
     fun setPushToken(token: String) {
         if (token.isBlank()) return reject("setPushToken", "token must not be blank")
         Validation.length("token", token, 1, Validation.MAX_PUSH_TOKEN)?.let { return reject("setPushToken", it) }
-        if (!state.enabled) return
         state.pushToken = token
         state.save()
+        if (!state.enabled) return
         enqueuePushToken(token)
         val deferred = SubscriptionState.entries.firstOrNull { it.wire == state.deferredPushSubscription } ?: return
         setSubscription(SubscriptionChannel.PUSH, deferred)
@@ -654,13 +657,17 @@ internal class HeraldCore(
         setSubscription(SubscriptionChannel.PUSH, if (granted) SubscriptionState.OPTED_IN else SubscriptionState.UNSUBSCRIBED)
 
     private fun enqueuePushToken(token: String) {
-        enqueue("push_token") { put("platform", "fcm").put("token", token).putOpt("bundleId", bundleId) }
+        enqueue("push_token", session = false) { put("platform", "fcm").put("token", token).putOpt("bundleId", bundleId) }
     }
 
-    private fun enqueue(type: String, fields: JSONObject.() -> Unit) {
+    /**
+     * [session] false for what happens in the background by nature (push tokens, geofence crossings):
+     * the person isn't there, so it starts no session and no message sync. Same rule as iOS.
+     */
+    private fun enqueue(type: String, session: Boolean = true, fields: JSONObject.() -> Unit) {
         if (!state.enabled) return
         val now = clock()
-        ensureSession(now)
+        if (session) ensureSession(now)
         enqueueRaw(type, now, fields)
     }
 
@@ -681,7 +688,6 @@ internal class HeraldCore(
             return
         }
         queue.add(QueuedEvent(state.userId, state.userToken, event))
-        state.lastActivity = now
         if (queue.size >= options.flushAt) flush()
     }
 
@@ -1466,6 +1472,7 @@ internal class HeraldCore(
         const val BANNER_SYNC_INTERVAL_MS = 30 * 60_000L
         const val CONFIG_FETCH_INTERVAL_MS = 3_600_000L
         val DELIVERY_TYPES = setOf("push_token", "subscription")
+        val GEOFENCE_EVENTS = setOf("${'$'}geofence_enter", "${'$'}geofence_exit")
         const val ATTRIBUTION_SENT = "sent"
         const val ATTRIBUTION_GAVE_UP = "gave_up"
         const val ATTRIBUTION_WINDOW_MS = 7 * 86_400_000L

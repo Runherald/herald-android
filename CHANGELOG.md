@@ -2,6 +2,15 @@
 
 Releases follow the policy on [Versioning and support](https://heraldsdk.com/docs/operations/versioning-and-support). iOS and Android share version numbers.
 
+## 0.8.2
+
+### Fixed
+
+- Push tokens, `$geofence_enter` / `$geofence_exit` and pushes from other services recorded on arrival no longer start or extend a session or sync messages, as on iOS. Before, a token registered in the background counted as someone using the app.
+- `trackPurchase` accepts a price up to 1,000,000,000 (either sign) and refuses a quantity over 10,000 or a currency that isn't three letters A to Z, which Herald rejects.
+- `identify` and `setPushToken` called while the SDK is off are kept, so turning it on again uses the current person and token. `identify` keeps only the user ID: call it again with the traits after turning the SDK on.
+- A tooltip whose view left the screen closes without being logged as dismissed.
+
 ## 0.8.1
 
 ### Fixed
