@@ -2,6 +2,10 @@
 
 Releases follow the policy on [Versioning and support](https://heraldsdk.com/docs/operations/versioning-and-support). iOS and Android share version numbers.
 
+## 0.8.3
+
+No changes on Android. The version matches the iOS release.
+
 ## 0.8.2
 
 ### Fixed
